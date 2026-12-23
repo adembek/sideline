@@ -1,6 +1,7 @@
 import { LEAGUES, NEWS_ONLY, api, mode } from './api.js';
 import { changes, title, newsworthy } from './alerts.js';
 import { gamecast } from './gamecast.js';
+import { BACKUPS } from './backup.js';
 const $ = s => document.querySelector(s), view = $('#view');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 
@@ -201,8 +202,8 @@ async function draw(quiet) {
     html = `<h1>Couldn't load this</h1><div class="err"><p>${esc(mode.saved ? e.message : navigator.onLine === false ? 'Your phone looks offline.' : e.message)}</p></div><button class="btn" data-retry>Try again</button> <button class="back" style="margin-left:14px" data-back>‹ Back</button>`; }
   if (n !== seq) return;
   const s = $('#saved'); if (mode.saved && s.hidden) { s.hidden = false; s.textContent = `Preview with scores saved ${new Date(mode.saved.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}. Not live.`; }
-  else if (!mode.saved) { s.hidden = !mode.old && !mode.backup.size; const b = [...mode.backup].map(l => LEAGUES[l].n).join(', ');
-    if (!s.hidden) s.textContent = `${navigator.onLine === false ? 'Your phone looks offline' : 'ESPN is not answering'}. ${b ? `${b} is from a backup: schedules and final scores, but no live scores. ` : ''}${mode.old ? `${b ? 'Everything else' : 'This'} was saved ${dayName(mode.old) === 'Today' ? '' : dayName(mode.old) + ' '}at ${time(mode.old)}. ` : ''}Still trying.`; }
+  else if (!mode.saved) { s.hidden = !mode.old && !mode.backup.size; const b = mode.backup.size, slow = [...mode.backup].filter(k => !BACKUPS[k].live).map(k => LEAGUES[k].n).join(', ');
+    if (!s.hidden) s.textContent = `${navigator.onLine === false ? 'Your phone looks offline' : 'ESPN is not answering'}. ${b ? 'Using backup scores. ' : ''}${slow ? `No live scores for ${slow}. ` : ''}${mode.old ? `${b ? 'Some of this' : 'This'} was saved ${dayName(mode.old) === 'Today' ? '' : dayName(mode.old) + ' '}at ${time(mode.old)}. ` : ''}Still trying.`; }
   if (html === last) return;
   const open = [...view.querySelectorAll('details[open]')].map(d => d.id), sc = [...view.querySelectorAll('.chips,.scroll')].map(c => c.scrollLeft);
   view.innerHTML = last = html;

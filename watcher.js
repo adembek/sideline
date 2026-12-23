@@ -5,7 +5,7 @@ import { raw, LEAGUES, NEWS_ONLY } from './api.js';
 import { changes, title, newsworthy } from './alerts.js';
 import { newKeys, send } from './push.js';
 import { judge, worthReading } from './editor.js';
-import { BACKUPS } from './backup.js';
+import { BACKUPS, pair, flip } from './backup.js';
 
 const PUSH_HOSTS = /^(web\.push\.apple\.com|fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[a-z0-9-]+\.notify\.windows\.com)$/;
 const KINDS = ['start', 'period', 'close', 'final', 'news', 'breaking', 'offbeat'], MAX_PHONES = 20, NEWS_EVERY = 5 * 60e3;
@@ -68,14 +68,16 @@ export class Watcher extends DurableObject {
   }
 
   async look(last) {
+    // A backup numbers games its own way; use the number we already have for the same game
+    const was = await this.kv.get('games') || {}, sameId = g => { const l = Object.entries(was).filter(([k, r]) => k.startsWith(g.lg + '-') && r.who).map(([k, r]) => ({ k, date: r.at, away: { id: r.who[0] }, home: { id: r.who[1] } })), m = pair(l, { date: g.date, away: g.away.id, home: g.home.id }); return m ? { ...flip(g, { away: m.away.id, home: m.home.id }), id: m.k.slice(g.lg.length + 1) } : g; };
     const phones = await this.phones(), wanted = new Set(phones.flatMap(([, p]) => p.teams)), lgs = [...new Set([...wanted].map(t => t.split(':')[0]))]; let down = false;
-    const fetchAll = async kind => (await Promise.all((kind === 'board' ? lgs : [...new Set([...lgs, ...ALL_NEWS])]).map(l => (kind === 'board' ? raw.board(l, sportsDay()) : raw.news(l)).catch(async e => { last.errors.push(`${kind} ${l}: ${e.message}`); if (kind === 'board') { down = true; return await BACKUPS[l]?.board(sportsDay()).catch(() => []) ?? []; } return []; })))).flat();
+    const fetchAll = async kind => (await Promise.all((kind === 'board' ? lgs : [...new Set([...lgs, ...ALL_NEWS])]).map(l => (kind === 'board' ? raw.board(l, sportsDay()) : raw.news(l)).catch(async e => { last.errors.push(`${kind} ${l}: ${e.message}`); if (kind === 'board') { down = true; return (await BACKUPS[l]?.board(sportsDay()).catch(() => []) ?? []).map(sameId); } return []; })))).flat();
     const queue = [], tell = (teams, kind, msg) => { for (const [id, p] of phones) if (p.alerts[kind] !== false && (!teams || teams.some(t => p.teams.includes(t))) && !queue.some(q => q[0] === id && q[2].tag === msg.tag)) queue.push([id, p, msg]); }; // null teams means everyone
 
-    const was = await this.kv.get('games') || {}, now = {}, games = await fetchAll('board'); let live = 0, soonest = Infinity;
+    const now = {}, games = await fetchAll('board'); let live = 0, soonest = Infinity;
     for (const g of games) {
       const teams = [g.away, g.home].map(s => g.lg + ':' + s.id); if (!teams.some(t => wanted.has(t))) continue;
-      const key = g.lg + '-' + g.id, { rec, out } = changes(was[key], g); now[key] = rec;
+      const key = g.lg + '-' + g.id, { rec, out } = changes(was[key], g); now[key] = { ...rec, who: [g.away.id, g.home.id] };
       if (g.state === 'in') live++; if (g.state === 'pre' && !g.off) soonest = Math.min(soonest, new Date(g.date) - Date.now());
       for (const a of out) tell(teams, a.kind, { title: a.kind === 'start' ? title({ ...g, state: 'pre' }) : title(g), body: [a.text, a.kind === 'start' && g.tv ? 'on ' + g.tv.split(',')[0] : ''].filter(Boolean).join(' ') + (a.kind === 'start' && g.place ? '\n' + g.place : ''), url: './#game-' + key, tag: key + '-' + a.kind });
     }

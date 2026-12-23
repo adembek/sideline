@@ -3,7 +3,7 @@
 // Two addresses serve the same data; the second is used only when the first is down.
 export const FEEDS = ['https://site.api.espn.com', 'https://site.web.api.espn.com'];
 const PAGE = typeof document !== 'undefined';
-import { BACKUPS } from './backup.js';
+import { BACKUPS, pair, flip } from './backup.js';
 export const LEAGUES = {
   nba:   { n: 'NBA', p: 'basketball/nba', s: 'bk' },
   nfl:   { n: 'NFL', p: 'football/nfl', s: 'fb' },
@@ -237,8 +237,16 @@ let snap;
 // The phone keeps the last good answer to everything it loads, for when the feed or the connection is down
 const SHELF = 'demsports-data', shelf = PAGE && 'caches' in globalThis ? caches.open(SHELF).catch(() => null) : null, put = new Map();
 async function store(key, v) {
+  note(key, v);
   if (!shelf || Date.now() - (put.get(key) || 0) < 3e4) return; put.set(key, Date.now());
   try { const c = await shelf; await c?.put('/saved/' + key, new Response(JSON.stringify(v), { headers: { 'x-at': String(Date.now()) } })); } catch {}
+}
+// Who plays in each game the app has seen, so a backup can find it under its own number
+let games; const book = () => games ??= recall('games').then(r => r?.v || {});
+async function note(key, v) {
+  if (!shelf || !/^(board|team):/.test(key)) return; const b = await book(), n = Object.keys(b).length;
+  for (const g of key[0] === 'b' ? v : v.games) b[g.lg + g.id] = [g.date, g.away.id, g.home.id];
+  const k = Object.keys(b); if (k.length === n) return; for (const x of k.slice(0, Math.max(0, k.length - 4000))) delete b[x]; store('games', b);
 }
 async function recall(key) { try { const r = await (await shelf)?.match('/saved/' + key); return r && { at: +r.headers.get('x-at'), v: await r.json() }; } catch {} }
 shelf?.then(async c => { const k = await c.keys(); for (const x of k.slice(0, Math.max(0, k.length - 200))) await c.delete(x); }).catch(() => {});
@@ -265,10 +273,16 @@ async function fromBackup(kind, [lg, ...rest], mem) {
   const get = BACKUPS[lg]?.[kind]; if (!get) return;
   if (mem && (kind === 'game' && mem.v.g.state === 'post' || /standings|weeks/.test(kind) && Date.now() - mem.at < 12 * 36e5)) return;
   try {
-    const v = await get(...rest);
+    const h = kind === 'game' && (await book())[lg + rest[0]], v = await get(...rest, ...(h ? [{ date: h[0], away: h[1], home: h[2] }] : []));
+    if (kind === 'game') v.g = { ...v.g, id: rest[0] };
     if (kind === 'game') { const i = await recall('injuries:' + lg); if (i) { v.known = true; v.inj = { [v.g.away.id]: i.v[v.g.away.id] || [], [v.g.home.id]: i.v[v.g.home.id] || [] }; } }
     // Keep the saved game's extra details, such as the TV channel, and take the backup's result
-    if (kind === 'board' && mem) return v.map(g => { const m = mem.v.find(x => x.id === g.id); return m ? { ...m, date: g.date, tbd: g.tbd, state: g.state, off: g.off || (g.state === 'pre' && m.off), detail: g.detail || m.detail, sit: '', away: { ...m.away, score: g.away.score, win: g.away.win }, home: { ...m.home, score: g.home.score, win: g.home.win } } : g; });
+    const both = (g, l) => { const m = l.find(x => x.id === g.id) || pair(l, { date: g.date, away: g.away.id, home: g.home.id }); if (!m) return g;
+      if (m.state === 'post' && g.state !== 'post') return m; // a slow backup never undoes a final we already have
+      g = flip(g, { away: m.away.id, home: m.home.id }); const s = k => ({ ...m[k], score: g[k].score, win: g[k].win, line: g[k].line });
+      return { ...m, date: g.date, tbd: g.tbd, state: g.state, off: g.off || (g.state === 'pre' && m.off), detail: g.detail || (g.state === 'pre' ? m.detail : ''), period: g.period, clock: g.clock, sit: '', away: s('away'), home: s('home') }; };
+    if (kind === 'board' && mem) return v.map(g => both(g, mem.v));
+    if (kind === 'team' && mem) v.games = v.games.map(g => both(g, mem.v.games));
     return v;
   } catch {}
 }
