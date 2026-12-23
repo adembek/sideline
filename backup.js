@@ -7,7 +7,6 @@ const ALT = [
   ['nfl', () => 'https://raw.githubusercontent.com/nflverse/nfldata/HEAD/data/games.csv', 300],
   ['nba/(\\d{4})', y => `${GH}espn_nba_schedules/nba_schedule_${y}.csv`, 300],
   ['wnba/(\\d{4})', y => `${GH}espn_wnba_schedules/wnba_schedule_${y}.csv`, 300],
-  ['nbalive', () => 'https://cdn.nba.com/static/json/liveData/scoreboard/todaysScoreboard_00.json', 15],
   ['nhl/day/' + DATE, d => 'https://api-web.nhle.com/v1/score/' + d, 15],
   ['nhl/standings', () => 'https://api-web.nhle.com/v1/standings/now', 300],
   ['nhl/team/([A-Z]{3})/(\\d{8})', (t, s) => `https://api-web.nhle.com/v1/club-schedule-season/${t}/${s}`, 300],
