@@ -15,7 +15,7 @@ const DEFAULT = [L('ncaam'), T('nba', '13', 'Los Angeles Lakers', 'LAL', '552583
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('sideline.' + k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('sideline.' + k, JSON.stringify(v)); } catch {} } };
 let fol = store.get('following', DEFAULT);
-let alerts = store.get('alerts', { start: true, period: true, close: true, final: true, news: true });
+let alerts = { start: true, period: true, close: true, final: true, news: true, breaking: true, offbeat: true, ...store.get('alerts', {}) };
 const ui = { scores: 'mine', day: 0, stand: 'nba', standView: {}, conf: {}, news: 'all', box: 0, ...store.get('ui', {}), day: 0 };
 const keep = () => store.set('ui', ui);
 const myTeams = () => fol.filter(f => f.k === 'team'), mine = (lg, id) => fol.some(f => f.k === 'team' && f.lg === lg && f.id === id);
@@ -167,7 +167,7 @@ const pages = {
   async following() {
     const nm = f => f.k === 'team' ? f.name : f.k === 'league' ? LEAGUES[f.lg].n : f.name;
     const sw = (k, n) => `<label class="sw">${n}<input type="checkbox" id="al-${k}" data-alert="${k}"${alerts[k] ? ' checked' : ''}></label>`;
-    return `<h1>Following</h1><h2>Alerts</h2>${await pushBox()}${sw('start', 'Game start')}${sw('period', 'End of quarter or period')}${sw('close', 'Close game')}${sw('final', 'Final score')}${sw('news', 'Team news')}<h2>Teams, leagues and reporters</h2><label class="sm mut" for="find">Add a team, league or reporter</label><input type="search" id="find" placeholder="Try Dodgers or Premier League" autocomplete="off"><div id="found"></div>
+    return `<h1>Following</h1><h2>Alerts</h2>${await pushBox()}${sw('start', 'Game start')}${sw('period', 'End of quarter or period')}${sw('close', 'Close game')}${sw('final', 'Final score')}${sw('news', 'Team news')}${sw('breaking', 'Breaking news, all sports')}${sw('offbeat', 'Kinda, sorta sports')}<h2>Teams, leagues and reporters</h2><label class="sm mut" for="find">Add a team, league or reporter</label><input type="search" id="find" placeholder="Try Dodgers or Premier League" autocomplete="off"><div id="found"></div>
       ${fol.map((f, i) => `<div class="fol">${f.k === 'team' ? logo(f) : ''}${f.k === 'team' ? `<a href="#team-${f.lg}-${f.id}">${esc(nm(f))} <span class="mut sm">${LEAGUES[f.lg].n}</span></a>` : `<span class="nm">${esc(nm(f))} <span class="mut sm">${f.k === 'league' ? 'League' : 'Reporter'}</span></span>`}
         <button data-up="${i}" aria-label="Move ${esc(nm(f))} up"${i ? '' : ' disabled'}>↑</button><button data-del="${i}" aria-label="Unfollow ${esc(nm(f))}">×</button></div>`).join('')}
       <div class="chips" style="margin-top:20px"><button data-reset>Restore my original list</button></div>`;

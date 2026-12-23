@@ -5,5 +5,6 @@
   "assets": { "directory": "." },
   "durable_objects": { "bindings": [{ "name": "WATCHER", "class_name": "Watcher" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Watcher"] }],
+  "ai": { "binding": "AI" },
   "triggers": { "crons": ["*/5 * * * *"] }
 }

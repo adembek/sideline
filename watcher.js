@@ -1,12 +1,15 @@
 // The part that runs when the app is closed: watches followed teams and sends lock screen alerts.
 // One instance serves this whole (family-sized) app. It wakes itself with an alarm.
 import { DurableObject } from 'cloudflare:workers';
-import { raw, LEAGUES } from './api.js';
+import { raw, LEAGUES, NEWS_ONLY } from './api.js';
 import { changes, title, newsworthy } from './alerts.js';
 import { newKeys, send } from './push.js';
+import { judge, worthReading } from './editor.js';
 
 const PUSH_HOSTS = /^(web\.push\.apple\.com|fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[a-z0-9-]+\.notify\.windows\.com)$/;
-const KINDS = ['start', 'period', 'close', 'final', 'news'], MAX_PHONES = 20, NEWS_EVERY = 5 * 60e3;
+const KINDS = ['start', 'period', 'close', 'final', 'news', 'breaking', 'offbeat'], MAX_PHONES = 20, NEWS_EVERY = 5 * 60e3;
+const ALL_NEWS = ['nba', 'nfl', 'nhl', 'ncaaf', 'ncaam', 'mlb', 'wnba', 'intl', ...Object.keys(NEWS_ONLY)], DAILY = { breaking: 12, offbeat: 2 };
+const name = l => (LEAGUES[l] || NEWS_ONLY[l]).n;
 // The sports day runs on Eastern time and lasts past midnight, so roll over at 5 AM
 const sportsDay = () => new Date(Date.now() - 5 * 36e5).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }).replace(/-/g, '');
 
@@ -42,7 +45,7 @@ export class Watcher extends DurableObject {
     if (status >= 300) throw new Error('The push service answered ' + status);
     return { ok: true };
   }
-  async status() { return { phones: (await this.phones()).length, nextCheck: await this.kv.getAlarm(), last: await this.kv.get('last') || null }; }
+  async status() { return { phones: (await this.phones()).length, nextCheck: await this.kv.getAlarm(), last: await this.kv.get('last') || null, today: await this.kv.get('count') || null, picks: await this.kv.get('picks') || [] }; }
 
   async wake(ms) { const at = await this.kv.getAlarm(); if (!at || at > Date.now() + ms || at < Date.now() - 6e4) await this.kv.setAlarm(Date.now() + ms); }
   async ensure() { if ((await this.phones()).length) await this.wake(NEWS_EVERY); } // cron safety net
@@ -65,8 +68,8 @@ export class Watcher extends DurableObject {
 
   async look(last) {
     const phones = await this.phones(), wanted = new Set(phones.flatMap(([, p]) => p.teams)), lgs = [...new Set([...wanted].map(t => t.split(':')[0]))];
-    const fetchAll = async kind => (await Promise.all(lgs.map(l => (kind === 'board' ? raw.board(l, sportsDay()) : raw.news(l)).catch(e => { last.errors.push(`${kind} ${l}: ${e.message}`); return []; })))).flat();
-    const queue = [], tell = (teams, kind, msg) => { for (const [id, p] of phones) if (p.alerts[kind] && teams.some(t => p.teams.includes(t))) queue.push([id, p, msg]); };
+    const fetchAll = async kind => (await Promise.all((kind === 'board' ? lgs : [...new Set([...lgs, ...ALL_NEWS])]).map(l => (kind === 'board' ? raw.board(l, sportsDay()) : raw.news(l)).catch(e => { last.errors.push(`${kind} ${l}: ${e.message}`); return []; })))).flat();
+    const queue = [], tell = (teams, kind, msg) => { for (const [id, p] of phones) if (p.alerts[kind] !== false && (!teams || teams.some(t => p.teams.includes(t))) && !queue.some(q => q[0] === id && q[2].tag === msg.tag)) queue.push([id, p, msg]); }; // null teams means everyone
 
     const was = await this.kv.get('games') || {}, now = {}, games = await fetchAll('board'); let live = 0, soonest = Infinity;
     for (const g of games) {
@@ -77,21 +80,31 @@ export class Watcher extends DurableObject {
     }
     for (const k in was) if (!now[k] && Date.now() - new Date(was[k].at) < 2 * 864e5) now[k] = was[k];
 
-    let seen = await this.kv.get('news'), newsAt = await this.kv.get('newsAt') || 0; const checkNews = Date.now() - newsAt >= NEWS_EVERY - 5000;
-    if (checkNews) {
-      const list = (await fetchAll('news')).filter(newsworthy), fresh = [];
-      for (const a of list) { if (seen && !seen.includes(a.id) && Date.now() - new Date(a.at) < 3 * 36e5) fresh.push(a); }
-      const uniq = [...new Map(fresh.map(a => [a.id, a])).values()].filter(a => a.teams.some(t => wanted.has(a.lg + ':' + t))).slice(0, 5);
-      for (const a of uniq) tell(a.teams.map(t => a.lg + ':' + t), 'news', { title: LEAGUES[a.lg].n + ' news', body: a.head, url: './#team-' + a.lg + '-' + a.teams.find(t => wanted.has(a.lg + ':' + t)), tag: 'news-' + a.id });
-      // An empty answer means the feed failed, so don't treat it as the starting point
-      if (list.length) seen = [...new Set([...list.map(a => a.id), ...(seen || [])])].slice(0, 400);
-    }
+    const newsAt = await this.kv.get('newsAt') || 0, checkNews = Date.now() - newsAt >= NEWS_EVERY - 5000, save = { games: now };
+    if (checkNews) { save.newsAt = Date.now(); await this.readNews(await fetchAll('news'), phones, wanted, tell, save, last); }
     // Save first, so a crash can skip an alert but never repeat it
-    const save = { games: now }; if (checkNews) { save.newsAt = Date.now(); if (seen) save.news = seen; }
     await this.kv.put(save);
-    const res = await Promise.all(queue.slice(0, 30).map(([id, p, m]) => this.push(id, p, m)));
+    const res = await Promise.all(queue.slice(0, 25).map(([id, p, m]) => this.push(id, p, m)));
     last.sent = res.filter(s => s < 300).length; last.refused = res.length - last.sent; if (last.refused) last.errors.push('push ' + res.filter(s => s >= 300).join());
     return live ? 20e3 : Math.max(20e3, Math.min(NEWS_EVERY, soonest > 0 ? soonest : 30e3));
+  }
+
+  async readNews(all, phones, wanted, tell, save, last) {
+    const list = [...new Map(all.map(a => [a.id, a])).values()]; if (!list.length) return; // the feed failed; keep the old starting point
+    const seen = await this.kv.get('read'), first = !seen, age = a => Date.now() - new Date(a.at);
+    const fresh = list.filter(a => first ? age(a) < 24 * 36e5 : !seen.includes(a.id) && age(a) < 2 * 36e5);
+    save.read = [...new Set([...list.map(a => a.id), ...(seen || [])])].slice(0, 2000);
+    if (!first) for (const a of fresh.filter(newsworthy).filter(a => a.teams.some(t => wanted.has(a.lg + ':' + t))).slice(0, 5))
+      tell(a.teams.map(t => a.lg + ':' + t), 'news', { title: name(a.lg) + ' news', body: a.head, url: './#team-' + a.lg + '-' + a.teams.find(t => wanted.has(a.lg + ':' + t)), tag: 'news-' + a.id });
+
+    if (!phones.some(([, p]) => p.alerts.breaking !== false || p.alerts.offbeat !== false)) return;
+    const read = fresh.filter(worthReading).sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, first ? 60 : 20); if (!read.length) return;
+    const day = sportsDay(), old = await this.kv.get('count'), count = old?.day === day ? old : { day, breaking: 0, offbeat: 0, reads: 0 };
+    if (count.reads >= 200) return; // stay inside the free AI allowance
+    count.reads++; const { kinds, error } = await judge(this.env.AI, read); if (error) last.errors.push(error);
+    read.forEach((a, i) => { const k = kinds[i]; if (first || !k || count[k] >= DAILY[k]) return; count[k]++;
+      tell(null, k, { title: k === 'breaking' ? 'Breaking: ' + name(a.lg) : 'Kinda, sorta sports', body: a.head, url: './#news', tag: 'news-' + a.id }); });
+    save.count = count; save.picks = [...read.map((a, i) => ({ kind: kinds[i] || 'neither', lg: a.lg, head: a.head })), ...(await this.kv.get('picks') || [])].slice(0, 60);
   }
 }
 const digest = async s => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, '0')).join('');
