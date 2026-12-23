@@ -8,7 +8,7 @@ import { judge, worthReading } from './editor.js';
 
 const PUSH_HOSTS = /^(web\.push\.apple\.com|fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[a-z0-9-]+\.notify\.windows\.com)$/;
 const KINDS = ['start', 'period', 'close', 'final', 'news', 'breaking', 'offbeat'], MAX_PHONES = 20, NEWS_EVERY = 5 * 60e3;
-const ALL_NEWS = ['nba', 'nfl', 'nhl', 'ncaaf', 'ncaam', 'mlb', 'wnba', 'intl', ...Object.keys(NEWS_ONLY)], DAILY = { breaking: 12, offbeat: 2 };
+const ALL_NEWS = ['nba', 'nfl', 'nhl', 'ncaaf', 'ncaam', 'mlb', 'wnba', 'intl', ...Object.keys(NEWS_ONLY)];
 const name = l => (LEAGUES[l] || NEWS_ONLY[l]).n;
 // The sports day runs on Eastern time and lasts past midnight, so roll over at 5 AM
 const sportsDay = () => new Date(Date.now() - 5 * 36e5).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }).replace(/-/g, '');
@@ -76,7 +76,7 @@ export class Watcher extends DurableObject {
       const teams = [g.away, g.home].map(s => g.lg + ':' + s.id); if (!teams.some(t => wanted.has(t))) continue;
       const key = g.lg + '-' + g.id, { rec, out } = changes(was[key], g); now[key] = rec;
       if (g.state === 'in') live++; if (g.state === 'pre' && !g.off) soonest = Math.min(soonest, new Date(g.date) - Date.now());
-      for (const a of out) tell(teams, a.kind, { title: title(g), body: [a.text, a.kind === 'start' && g.tv ? 'on ' + g.tv.split(',')[0] : ''].filter(Boolean).join(' '), url: './#game-' + key, tag: key + '-' + a.kind });
+      for (const a of out) tell(teams, a.kind, { title: a.kind === 'start' ? title({ ...g, state: 'pre' }) : title(g), body: [a.text, a.kind === 'start' && g.tv ? 'on ' + g.tv.split(',')[0] : ''].filter(Boolean).join(' ') + (a.kind === 'start' && g.place ? '\n' + g.place : ''), url: './#game-' + key, tag: key + '-' + a.kind });
     }
     for (const k in was) if (!now[k] && Date.now() - new Date(was[k].at) < 2 * 864e5) now[k] = was[k];
 
@@ -94,15 +94,14 @@ export class Watcher extends DurableObject {
     const seen = await this.kv.get('read'), first = !seen, age = a => Date.now() - new Date(a.at);
     const fresh = list.filter(a => first ? age(a) < 24 * 36e5 : !seen.includes(a.id) && age(a) < 2 * 36e5);
     save.read = [...new Set([...list.map(a => a.id), ...(seen || [])])].slice(0, 2000);
-    if (!first) for (const a of fresh.filter(newsworthy).filter(a => a.teams.some(t => wanted.has(a.lg + ':' + t))).slice(0, 5))
+    if (!first) for (const a of fresh.filter(newsworthy).filter(a => a.teams.some(t => wanted.has(a.lg + ':' + t))))
       tell(a.teams.map(t => a.lg + ':' + t), 'news', { title: name(a.lg) + ' news', body: a.head, url: './#team-' + a.lg + '-' + a.teams.find(t => wanted.has(a.lg + ':' + t)), tag: 'news-' + a.id });
 
     if (!phones.some(([, p]) => p.alerts.breaking !== false || p.alerts.offbeat !== false)) return;
     const read = fresh.filter(worthReading).sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, first ? 60 : 20); if (!read.length) return;
     const day = sportsDay(), old = await this.kv.get('count'), count = old?.day === day ? old : { day, breaking: 0, offbeat: 0, reads: 0 };
-    if (count.reads >= 200) return; // stay inside the free AI allowance
     count.reads++; const { kinds, error } = await judge(this.env.AI, read); if (error) last.errors.push(error);
-    read.forEach((a, i) => { const k = kinds[i]; if (first || !k || count[k] >= DAILY[k]) return; count[k]++;
+    read.forEach((a, i) => { const k = kinds[i]; if (first || !k) return; count[k]++;
       tell(null, k, { title: k === 'breaking' ? 'Breaking: ' + name(a.lg) : 'Kinda, sorta sports', body: a.head, url: './#news', tag: 'news-' + a.id }); });
     save.count = count; save.picks = [...read.map((a, i) => ({ kind: kinds[i] || 'neither', lg: a.lg, head: a.head })), ...(await this.kv.get('picks') || [])].slice(0, 60);
   }

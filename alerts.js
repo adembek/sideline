@@ -22,6 +22,6 @@ export function changes(rec, g) {
   }
   return { rec: next, out };
 }
-export const title = g => g.state === 'pre' ? `${g.away.short} at ${g.home.short}` : `${g.away.short} ${g.away.score || 0}, ${g.home.short} ${g.home.score || 0}`;
+export const title = g => g.state === 'pre' ? `${g.away.short} v ${g.home.short}` : `${g.away.short} ${g.away.score || 0}, ${g.home.short} ${g.home.score || 0}`;
 // Real news about a team: not highlight clips, automatic recaps, or lists that mention everyone
 export const newsworthy = a => a.type === 'HeadlineNews' && a.teams.length > 0 && a.teams.length <= 4;

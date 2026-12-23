@@ -45,12 +45,13 @@ const when = g => g.off ? esc(g.detail) : g.state === 'in' ? `<span class="live"
   : esc(dayName(g.date) + (g.tbd ? ', time TBD' : ', ' + time(g.date)));
 const lost = (g, s) => g.state === 'post' && !s.win && (g.home.win || g.away.win) ? ' lost' : '';
 const rank = s => s.rank ? `<span class="rk">${s.rank}</span>` : '';
+const place = g => g.place ? `<div class="place">${esc(g.place)}</div>` : '';
 const card = (g, tag = 'a') => `<${tag} class="card" ${tag === 'a' ? `href="#game-${g.lg}-${g.id}"` : ''}>${[['', g.away], [' h', g.home]].map(([c, s]) =>
   `<div class="half${c}${lost(g, s)}" style="--c:${col(s.color)}">${logo(s)}<b>${g.state === 'pre' ? '' : esc(s.score)}</b><span class="nm">${s.rank ? s.rank + ' ' : ''}${esc(s.short)}</span><span class="rc">${esc(s.rec) || '&nbsp;'}</span></div>`).join('')}
-  <div class="foot"><span>${when(g)}</span><span>${esc(g.state === 'in' && g.sit && g.lg === 'nfl' ? g.sit : g.tv || LEAGUES[g.lg].n)}</span></div></${tag}>`;
-const row = g => `<a class="row" href="#game-${g.lg}-${g.id}"><div>${[g.away, g.home].map(s =>
+  <div class="foot"><span>${when(g)}</span><span>${esc(g.state === 'in' && g.sit && g.lg === 'nfl' ? g.sit : g.tv || LEAGUES[g.lg].n)}</span></div>${place(g)}</${tag}>`;
+const row = (g, w) => `<a class="row" href="#game-${g.lg}-${g.id}"><div>${[g.away, g.home].map(s =>
   `<div class="t${lost(g, s)}">${logo(s)}<span class="nm">${rank(s)}${esc(s.short)}</span><b>${g.state === 'pre' ? '' : esc(s.score)}</b></div>`).join('')}</div>
-  <div class="w">${g.state === 'pre' && !g.off ? (g.tbd ? 'TBD' : time(g.date)) + `<div class="mut">${esc(g.tv.split(',')[0])}</div>` : when(g)}</div></a>`;
+  <div class="w">${w ?? (g.state === 'pre' && !g.off ? (g.tbd ? 'TBD' : time(g.date)) + `<div class="mut">${esc(g.tv.split(',')[0])}</div>` : when(g))}</div>${place(g)}</a>`;
 const art = a => { const n = (LEAGUES[a.lg] || NEWS_ONLY[a.lg]).n, img = a.img && !mode.saved;
   return `<a class="art${img ? '' : ' noimg'}" ${a.url ? `href="${esc(a.url)}" target="_blank" rel="noopener"` : ''}><div><b>${esc(a.head)}</b><p class="d">${esc(a.desc)}</p><p class="m">${esc([n, ago(a.at), a.by].filter(Boolean).join(' · '))}</p></div>${img ? `<img src="${esc(a.img)}" alt="" loading="lazy">` : ''}</a>`; };
 const chips = (list, on, act) => `<div class="chips">${list.map(([k, n]) => `<button data-${act}="${k}" aria-pressed="${k === on}">${esc(n)}</button>`).join('')}</div>`;
@@ -76,7 +77,7 @@ const pages = {
       .filter(g => ahead(g) && !has.has(g.lg + g.id))).sort((a, b) => new Date(a.date) - new Date(b.date));
     const h1 = now().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
     return `<div class="brand"><img src="logo-512.png" alt="">DemSports</div><h1>${h1}</h1>${today.length ? `<div class="cards">${today.map(g => card(g)).join('')}</div>` : '<p class="none">None of your teams play today.</p>'}
-      ${next.length ? `<h2>Coming up</h2><div class="rows">${next.map(g => `<div>${row(g).replace(/<div class="w">[^]*$/, `<div class="w">${esc(dayName(g.date))}<div class="mut">${g.off ? esc(g.detail) : g.tbd ? 'TBD' : time(g.date)}</div></div></a>`)}</div>`).join('')}</div>` : ''}
+      ${next.length ? `<h2>Coming up</h2><div class="rows">${next.map(g => row(g, `${esc(dayName(g.date))}<div class="mut">${g.off ? esc(g.detail) : g.tbd ? 'TBD' : time(g.date)}</div>`)).join('')}</div>` : ''}
       <h2>Top news</h2><div class="news">${news.slice(0, 12).map(art).join('') || '<p class="none">News did not load. It will retry shortly.</p>'}</div>
       <div class="chips"><a href="#news">All news</a></div>`;
   },
@@ -88,12 +89,12 @@ const pages = {
     if (week) { const by = {}; for (const g of all[0]?.[1] || []) (by[dayName(g.date)] ??= []).push(g);
       return `<h1>Scores</h1>${chips([['mine', 'My leagues'], ...Object.entries(LEAGUES).map(([k, l]) => [k, l.n])], ui.scores, 'scores')}
       <div class="day"><button data-day="-1" aria-label="Yesterday">‹</button><b>This week</b><button data-day="1" aria-label="Tomorrow">›</button></div>
-      ${Object.entries(by).map(([d, g]) => `<h2>${esc(d)}</h2><div class="rows">${g.map(row).join('')}</div>`).join('') || '<p class="none">No NFL games this week.</p>'}`; }
+      ${Object.entries(by).map(([d, g]) => `<h2>${esc(d)}</h2><div class="rows">${g.map(x => row(x)).join('')}</div>`).join('') || '<p class="none">No NFL games this week.</p>'}`; }
     const secs = all.filter(([, g]) => g.length).map(([l, g]) => {
       // College days run to 100+ games, so the combined view shows yours and ranked ones first
       let s = [...g].sort((a, b) => isMine(b) - isMine(a) || byState(a, b)), cut = 0;
       if (ui.scores === 'mine' && LEAGUES[l].college) { const t = s.filter(x => isMine(x) || x.home.rank || x.away.rank); cut = s.length - t.length; s = t; }
-      return `<h2>${LEAGUES[l].n}</h2><div class="rows">${s.map(row).join('')}</div>${cut ? `<div class="chips" style="margin-top:8px"><button data-scores="${l}">${s.length ? cut + ' more' : 'All ' + cut} ${LEAGUES[l].n} games</button></div>` : ''}`; });
+      return `<h2>${LEAGUES[l].n}</h2><div class="rows">${s.map(x => row(x)).join('')}</div>${cut ? `<div class="chips" style="margin-top:8px"><button data-scores="${l}">${s.length ? cut + ' more' : 'All ' + cut} ${LEAGUES[l].n} games</button></div>` : ''}`; });
     return `<h1>Scores</h1>${chips([['mine', 'My leagues'], ...Object.entries(LEAGUES).map(([k, l]) => [k, l.n])], ui.scores, 'scores')}
       <div class="day"><button data-day="-1" aria-label="Day before">‹</button><b>${esc(dayName(addDay(ui.day)))}</b><button data-day="1" aria-label="Day after">›</button></div>
       ${secs.join('') || '<p class="none">No games this day. Use the arrows to try another.</p>'}`;
@@ -147,7 +148,7 @@ const pages = {
     const plays = d.plays.length ? `<h2>${d.playsTitle}</h2>${d.plays.map(p => `<div class="play"><span class="mut">${esc(p.c)}</span><span>${esc(p.t)}</span><b>${p.a != null ? esc(p.a) + '-' + esc(p.h) : ''}</b></div>`).join('')}` : '';
     const news = d.news.length ? `<h2>News</h2><div class="news">${d.news.map(art).join('')}</div>` : '';
     return `<button class="back" data-back>‹ Back</button><div class="top">${card(g, 'div')}</div>
-      <p class="sm mut" style="margin:10px 0">${esc([g.note, d.venue].filter(Boolean).join(' · '))}</p>${line}${inj}${odds}${lead}${stats}${box}${plays}${news}
+      ${g.note ? `<p class="sm mut" style="margin:10px 0">${esc(g.note)}</p>` : ''}${line}${inj}${odds}${lead}${stats}${box}${plays}${news}
       <div class="chips" style="margin-top:20px">${sides.map(s => `<a href="#team-${lg}-${s.id}">${esc(s.short)}</a>`).join('')}</div>`;
   },
   async team(lg, id) {
@@ -156,7 +157,7 @@ const pages = {
     const gs = uniq([...t.games, ...(t.next ? [t.next] : [])]).sort((a, b) => new Date(a.date) - new Date(b.date));
     const done = gs.filter(g => g.state === 'post' && !g.off && now() - new Date(g.date) < 300 * 864e5).slice(-5).reverse(), next = gs.filter(g => g.state !== 'post' || g.off && new Date(g.date) > now()).slice(0, 6), on = mine(lg, id);
     const li = (h, l) => l.length ? `<h2>${h}</h2><div class="rows">${l.map(g => { const home = g.home.id === id, o = home ? g.away : g.home, me = home ? g.home : g.away;
-      return `<a class="row" href="#game-${lg}-${g.id}"><div class="t">${logo(o)}<span class="nm">${home ? 'vs' : 'at'} ${esc(o.short)}</span></div><div class="w">${g.off ? esc(g.detail) : g.state === 'post' ? `${me.win ? 'W' : o.win ? 'L' : 'T'} ${esc(me.score)}-${esc(o.score)}` : g.state === 'in' ? when(g) : g.tbd ? 'TBD' : time(g.date)}<div class="mut">${esc(dayName(g.date))}</div></div></a>`; }).join('')}</div>` : '';
+      return `<a class="row" href="#game-${lg}-${g.id}"><div class="t">${logo(o)}<span class="nm">${home ? 'vs' : 'at'} ${esc(o.short)}</span></div><div class="w">${g.off ? esc(g.detail) : g.state === 'post' ? `${me.win ? 'W' : o.win ? 'L' : 'T'} ${esc(me.score)}-${esc(o.score)}` : g.state === 'in' ? when(g) : g.tbd ? 'TBD' : time(g.date)}<div class="mut">${esc(dayName(g.date))}</div></div>${place(g)}</a>`; }).join('')}</div>` : '';
     const mineNews = news.filter(a => a.teams.includes(id)).slice(0, 8), il = inj?.[id] || [];
     return `<button class="back" data-back>‹ Back</button><div class="top"><div class="half" style="--c:${col(t.color)};border-radius:0">${logo(t)}<div><h1 style="margin:0">${esc(t.name)}</h1><p>${esc([t.rec, t.stand].filter(Boolean).join(' · '))}</p></div></div></div>
       <div class="chips" style="margin-top:12px"><button data-toggle='${esc(JSON.stringify(T(lg, id, t.name, t.ab, t.color, t.logo)))}' aria-pressed="${on}">${on ? 'Following' : 'Follow'}</button>${LEAGUES[lg].nostand ? '' : `<button data-gostand="${lg}">${LEAGUES[lg].n} standings</button>`}</div>

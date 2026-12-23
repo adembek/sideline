@@ -43,6 +43,7 @@ function side(c) {
     line: (c.linescores || []).map(val),
   };
 }
+const placeOf = (v, neutral) => [v?.fullName, v?.address?.city].filter(Boolean).join(', ') + (v?.fullName && neutral ? ' (neutral site)' : '');
 function event(e, lg) {
   const c = e.competitions?.[0]; if (!c || !(c.competitors?.length === 2)) return null;
   const st = c.status || e.status || {}, ty = st.type || {};
@@ -52,7 +53,8 @@ function event(e, lg) {
   return {
     id: String(e.id), lg, date: e.date || c.date, state: ty.state || 'pre', detail: ty.shortDetail || ty.detail || '', tbd: c.timeValid === false,
     off: /postponed|canceled|cancelled/i.test(ty.name || ''), period: st.period || 0, clock: st.clock ?? null,
-    away: side(away), home: side(home), tv: tv.slice(0, 3).join(', '),
+    // Away team first, home team second, everywhere in the app: Knicks v Celtics is in Boston
+    away: side(away), home: side(home), place: placeOf(c.venue, c.neutralSite), tv: tv.slice(0, 3).join(', '),
     note: c.notes?.[0]?.headline || '', sit: c.situation?.downDistanceText || c.situation?.lastPlay?.text || '',
   };
 }
@@ -122,6 +124,7 @@ export const raw = {
     const d = await get(`${site(lg)}/summary?event=${id}`);
     const g = event({ id, ...d.header, date: d.header?.competitions?.[0]?.date }, lg);
     if (!g) throw new Error('This game has no details yet');
+    g.place ||= placeOf(d.gameInfo?.venue, d.header?.competitions?.[0]?.neutralSite);
     let inj = {}, known = false;
     for (const t of d.injuries || []) { known = true; inj[t.team?.id] = hurt(t.injuries); }
     // The game feed stops at five players a team, so current games use the full league report
@@ -153,7 +156,6 @@ export const raw = {
       plays: src.map(p => ({ t: p.text || p.type?.text || '', c: [p.period?.displayValue || (p.period?.number ? 'P' + p.period.number : ''), p.clock?.displayValue].filter(Boolean).join(' '),
         a: p.awayScore, h: p.homeScore, id: String(p.team?.id || '') })).filter(p => p.t),
       news: (d.news?.articles || []).map(a => article(a, lg)).filter(a => a.head).slice(0, 6),
-      venue: [d.gameInfo?.venue?.fullName, d.gameInfo?.venue?.address?.city].filter(Boolean).join(', '),
     };
   },
 };
