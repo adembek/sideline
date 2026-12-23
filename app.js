@@ -1,5 +1,6 @@
 import { LEAGUES, NEWS_ONLY, api, mode } from './api.js';
 import { changes, title, newsworthy } from './alerts.js';
+import { gamecast } from './gamecast.js';
 const $ = s => document.querySelector(s), view = $('#view');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 
@@ -16,7 +17,7 @@ const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('sideli
   set(k, v) { try { localStorage.setItem('sideline.' + k, JSON.stringify(v)); } catch {} } };
 let fol = store.get('following', DEFAULT);
 let alerts = { start: true, period: true, close: true, final: true, news: true, breaking: true, offbeat: true, ...store.get('alerts', {}) };
-const ui = { scores: 'mine', day: 0, stand: 'nba', standView: {}, conf: {}, news: 'all', box: 0, ...store.get('ui', {}), day: 0 };
+const ui = { scores: 'mine', day: '', week: '', stand: 'nba', standView: {}, conf: {}, news: 'all', box: 0, ...store.get('ui', {}), day: '', week: '' };
 const keep = () => store.set('ui', ui);
 const myTeams = () => fol.filter(f => f.k === 'team'), mine = (lg, id) => fol.some(f => f.k === 'team' && f.lg === lg && f.id === id);
 const isMine = g => mine(g.lg, g.away.id) || mine(g.lg, g.home.id);
@@ -24,8 +25,8 @@ const myLeagues = () => { const m = fol.filter(f => f.k === 'league').map(f => f
 
 /* ---------- helpers ---------- */
 const now = () => mode.saved ? new Date(mode.saved.at) : new Date();
-const addDay = n => { const d = now(); d.setDate(d.getDate() + n); return d; };
 const ymd = d => d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+const toDate = s => new Date(+s.slice(0, 4), s.slice(4, 6) - 1, +s.slice(6));
 const time = d => new Date(d).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const dayName = d => { const x = new Date(d), n = Math.round((new Date(x).setHours(0, 0, 0, 0) - now().setHours(0, 0, 0, 0)) / 864e5);
   return n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : n === -1 ? 'Yesterday' : x.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }); };
@@ -61,6 +62,16 @@ async function many(jobs) { const r = await Promise.allSettled(jobs), ok = r.fil
   if (jobs.length && !ok.length) throw r[0].reason; return ok; }
 async function allNews(keys) { const seen = new Set(); return (await many(keys.map(k => api('news', k)))).flat().sort((a, b) => new Date(b.at) - new Date(a.at)).filter(a => !seen.has(a.id) && seen.add(a.id)); }
 const EVERY = ['nba', 'nfl', 'nhl', 'ncaaf', 'ncaam', 'mlb', 'epl', 'wnba', ...Object.keys(NEWS_ONLY)];
+// Which day to show and where the arrows go. Days without games are never offered.
+async function gameDays(lgs, want) {
+  const near = async d => [...new Set((await Promise.all(lgs.map(l => api('days', l, l === 'intl' || LEAGUES[l].s === 'fb' ? d : d.slice(0, 6) + '15')))).flat())].sort();
+  try {
+    let l = await near(want); const at = l.includes(want) ? want : l.find(d => d > want) || l.findLast(d => d < want) || want;
+    if (at !== want) l = [...new Set([...l, ...await near(at)])].sort();
+    return { at, prev: l.findLast(d => d < at), next: l.find(d => d > at) };
+  } catch { const by = n => { const d = toDate(want); d.setDate(d.getDate() + n); return ymd(d); }; return { at: want, prev: by(-1), next: by(1) }; } // no calendar: plain day by day
+}
+const stepper = (act, label, prev, next) => `<div class="day">${prev ? `<button data-${act}="${prev}" aria-label="Earlier games">‹</button>` : '<span></span>'}<b>${esc(label)}</b>${next ? `<button data-${act}="${next}" aria-label="Later games">›</button>` : '<span></span>'}</div>`;
 const aboutMine = a => a.teams.some(t => mine(a.lg, t));
 
 /* ---------- pages ---------- */
@@ -82,22 +93,22 @@ const pages = {
       <div class="chips"><a href="#news">All news</a></div>`;
   },
   async scores() {
-    const week = ui.scores === 'nfl' && !ui.day; // the NFL is followed by week, so open on the whole week
-    const lgs = ui.scores === 'mine' ? myLeagues() : [ui.scores], day = week ? 'week' : ymd(addDay(ui.day));
+    const tabs = `<h1>Scores</h1>${chips([['mine', 'My leagues'], ...Object.entries(LEAGUES).map(([k, l]) => [k, l.n])], ui.scores, 'scores')}`;
+    if (ui.scores === 'nfl') { // the NFL is followed by week
+      const w = await api('weeks', 'nfl'), t = ymd(now()), i = Math.max(0, w.some(x => x.k === ui.week) ? w.findIndex(x => x.k === ui.week) : w.some(x => x.to >= t) ? w.findIndex(x => x.to >= t) : w.length - 1), by = {};
+      for (const g of w[i] ? (await api('board', 'nfl', 'w' + w[i].k)).sort((a, b) => new Date(a.date) - new Date(b.date)) : []) (by[dayName(g.date)] ??= []).push(g);
+      return tabs + stepper('week', w[i]?.n || 'NFL', w[i - 1]?.k, w[i + 1]?.k) + (Object.entries(by).map(([d, g]) => `<h2>${esc(d)}</h2><div class="rows">${g.map(x => row(x)).join('')}</div>`).join('') || '<p class="none">No NFL games are scheduled yet.</p>');
+    }
+    const lgs = ui.scores === 'mine' ? myLeagues() : [ui.scores], want = ui.day || ymd(now()), { at: day, prev, next } = await gameDays(lgs, want);
     const extra = ui.scores === 'mine' ? [...new Set(myTeams().map(t => t.lg))].filter(l => !lgs.includes(l)) : [];
     const all = await many([...lgs, ...extra].map(l => api('board', l, day).then(g => [l, extra.includes(l) ? g.filter(isMine) : g])));
-    if (week) { const by = {}; for (const g of all[0]?.[1] || []) (by[dayName(g.date)] ??= []).push(g);
-      return `<h1>Scores</h1>${chips([['mine', 'My leagues'], ...Object.entries(LEAGUES).map(([k, l]) => [k, l.n])], ui.scores, 'scores')}
-      <div class="day"><button data-day="-1" aria-label="Yesterday">‹</button><b>This week</b><button data-day="1" aria-label="Tomorrow">›</button></div>
-      ${Object.entries(by).map(([d, g]) => `<h2>${esc(d)}</h2><div class="rows">${g.map(x => row(x)).join('')}</div>`).join('') || '<p class="none">No NFL games this week.</p>'}`; }
     const secs = all.filter(([, g]) => g.length).map(([l, g]) => {
       // College days run to 100+ games, so the combined view shows yours and ranked ones first
       let s = [...g].sort((a, b) => isMine(b) - isMine(a) || byState(a, b)), cut = 0;
       if (ui.scores === 'mine' && LEAGUES[l].college) { const t = s.filter(x => isMine(x) || x.home.rank || x.away.rank); cut = s.length - t.length; s = t; }
       return `<h2>${LEAGUES[l].n}</h2><div class="rows">${s.map(x => row(x)).join('')}</div>${cut ? `<div class="chips" style="margin-top:8px"><button data-scores="${l}">${s.length ? cut + ' more' : 'All ' + cut} ${LEAGUES[l].n} games</button></div>` : ''}`; });
-    return `<h1>Scores</h1>${chips([['mine', 'My leagues'], ...Object.entries(LEAGUES).map(([k, l]) => [k, l.n])], ui.scores, 'scores')}
-      <div class="day"><button data-day="-1" aria-label="Day before">‹</button><b>${esc(dayName(addDay(ui.day)))}</b><button data-day="1" aria-label="Day after">›</button></div>
-      ${secs.join('') || '<p class="none">No games this day. Use the arrows to try another.</p>'}`;
+    return `${tabs}${stepper('day', dayName(toDate(day)), prev, next)}${!ui.day && day !== want ? `<p class="sm mut" style="text-align:center">No ${ui.scores === 'mine' ? '' : LEAGUES[ui.scores].n + ' '}games today. ${day > want ? 'These are the next ones.' : 'These were the last ones.'}</p>` : ''}
+      ${secs.join('') || '<p class="none">No games to show.</p>'}`;
   },
   async standings() {
     const lg = ui.stand, L = LEAGUES[lg], v = ui.standView[lg] || (L.college ? 'top25' : 'conf');
@@ -136,19 +147,20 @@ const pages = {
     const inj = `<h2 id="injuries">Injuries</h2>${d.known ? `<div class="two">${sides.map(s => { const l = [...(d.inj[s.id] || [])].sort((a, b) => sev(a.status) - sev(b.status) || new Date(b.at) - new Date(a.at));
       return `<div><h3>${esc(s.short)}</h3>${l.slice(0, 6).map(one).join('') || '<p class="mut">None reported</p>'}${l.length > 6 ? `<details id="more-${s.id}"><summary>${l.length - 6} more</summary>${l.slice(6).map(one).join('')}</details>` : ''}</div>`; }).join('')}</div>`
       : `<p class="mut">No injury report is available for this ${LEAGUES[lg].college ? 'college ' : ''}game.</p>`}`;
-    const o = d.odds, odds = `<h2>Odds</h2>${o ? `<div class="odds"><div><span class="sm mut">${['hk', 'bb', 'sc'].includes(LEAGUES[lg].s) ? 'Favorite' : 'Spread'}</span><b>${esc(o.spread || '-')}</b></div><div><span class="sm mut">Total</span><b>${esc(o.total || '-')}</b></div>
+    const o = d.odds, odds = `<h2 id="odds">Odds</h2>${o ? `<div class="odds"><div><span class="sm mut">${['hk', 'bb', 'sc'].includes(LEAGUES[lg].s) ? 'Favorite' : 'Spread'}</span><b>${esc(o.spread || '-')}</b></div><div><span class="sm mut">Total</span><b>${esc(o.total || '-')}</b></div>
       <div><span class="sm mut">Moneyline</span><b>${o.away || o.home ? `${esc(g.away.ab)} ${esc(o.away || '-')}<br>${esc(g.home.ab)} ${esc(o.home || '-')}` : '-'}</b></div></div>${o.by ? `<p class="sm mut" style="margin-top:6px">From ${esc(o.by)}</p>` : ''}` : '<p class="mut">No odds posted for this game.</p>'}`;
     const n = Math.max(g.away.line.length, g.home.line.length);
     const line = n ? `<div class="scroll"><table><thead><tr><th></th>${Array.from({ length: n }, (_, i) => `<th>${i + 1}</th>`).join('')}<th>T</th></tr></thead><tbody>${sides.map(s => `<tr><td><b>${esc(s.ab)}</b></td>${Array.from({ length: n }, (_, i) => `<td>${esc(s.line[i] ?? '')}</td>`).join('')}<td><b>${esc(s.score)}</b></td></tr>`).join('')}</tbody></table></div>` : '';
     const cats = [...new Set(d.leaders.map(l => l.k))].slice(0, 5), lead = cats.length ? `<h2>${g.state === 'pre' ? 'Season leaders' : 'Leaders'}</h2>${cats.map(k => { const f = s => d.leaders.find(l => l.k === k && l.id === s.id);
       return `<div class="vs"><b>${esc(f(g.away)?.n || '-')}<br><span class="sm mut">${esc(f(g.away)?.v)}</span></b><span>${esc(k)}</span><b style="text-align:right">${esc(f(g.home)?.n || '-')}<br><span class="sm mut">${esc(f(g.home)?.v)}</span></b></div>`; }).join('')}` : '';
-    const stats = d.stats.length ? `<h2>Team stats</h2><div class="vs"><b>${esc(g.away.ab)}</b><span></span><b>${esc(g.home.ab)}</b></div>${d.stats.map(s => `<div class="vs"><b>${esc(s.a)}</b><span>${esc(s.k)}</span><b>${esc(s.h)}</b></div>`).join('')}` : '';
-    const bx = d.box.find(b => b.id === sides[ui.box].id), box = d.box.some(b => b.groups.length) ? `<h2>Box score</h2>${chips(sides.map((s, i) => [String(i), s.short]), String(ui.box), 'box')}
+    const stats = d.stats.length ? `<h2 id="stats">Team stats</h2><div class="vs"><b>${esc(g.away.ab)}</b><span></span><b>${esc(g.home.ab)}</b></div>${d.stats.map(s => `<div class="vs"><b>${esc(s.a)}</b><span>${esc(s.k)}</span><b>${esc(s.h)}</b></div>`).join('')}` : '';
+    const bx = d.box.find(b => b.id === sides[ui.box].id), box = d.box.some(b => b.groups.length) ? `<h2 id="box">Box score</h2>${chips(sides.map((s, i) => [String(i), s.short]), String(ui.box), 'box')}
       ${(bx?.groups || []).map(t => `${t.name ? `<h3>${esc(t.name.replace(/^./, c => c.toUpperCase()))}</h3>` : ''}<div class="scroll"><table><thead><tr><th>Player</th>${t.labels.map(l => `<th>${esc(l)}</th>`).join('')}</tr></thead><tbody>${t.rows.map(r => `<tr><td><b>${esc(r.n)}</b></td>${r.st.map(x => `<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`).join('')}` : '';
-    const plays = d.plays.length ? `<h2>${d.playsTitle}</h2>${d.plays.map(p => `<div class="play"><span class="mut">${esc(p.c)}</span><span>${esc(p.t)}</span><b>${p.a != null ? esc(p.a) + '-' + esc(p.h) : ''}</b></div>`).join('')}` : '';
+    const plays = d.plays.length ? `<h2>Scoring plays</h2>${d.plays.map(p => `<div class="play"><span class="mut">${esc(p.c)}</span><span>${esc(p.t)}</span><b>${p.a != null ? esc(p.a) + '-' + esc(p.h) : ''}</b></div>`).join('')}` : '';
+    const cast = gamecast(d, { esc, col }), jump = [[cast, 'gamecast', 'Gamecast'], [1, 'injuries', 'Injuries'], [1, 'odds', 'Odds'], [stats, 'stats', 'Stats'], [box, 'box', 'Box score']].filter(x => x[0]);
     const news = d.news.length ? `<h2>News</h2><div class="news">${d.news.map(art).join('')}</div>` : '';
     return `<button class="back" data-back>‹ Back</button><div class="top">${card(g, 'div')}</div>
-      ${g.note ? `<p class="sm mut" style="margin:10px 0">${esc(g.note)}</p>` : ''}${line}${inj}${odds}${lead}${stats}${box}${plays}${news}
+      ${g.note ? `<p class="sm mut" style="margin:10px 0">${esc(g.note)}</p>` : ''}${cast ? `<div class="chips" style="margin-top:10px">${jump.map(j => `<button data-jump="${j[1]}">${j[2]}</button>`).join('')}</div>` : ''}${line}${cast}${inj}${odds}${lead}${stats}${box}${plays}${news}
       <div class="chips" style="margin-top:20px">${sides.map(s => `<a href="#team-${lg}-${s.id}">${esc(s.short)}</a>`).join('')}</div>`;
   },
   async team(lg, id) {
@@ -183,12 +195,13 @@ async function draw(quiet) {
   if (!quiet && key !== lastRoute) { view.innerHTML = '<p class="wait">Loading</p>'; last = ''; scrollTo(0, 0); }
   lastRoute = key;
   document.querySelectorAll('#tabs a').forEach(a => a.hash === '#' + r[0] ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-  let html;
+  let html; mode.old = 0;
   try { if (r[1] && !LEAGUES[r[1]]) throw new Error('Unknown league'); html = await pages[r[0]](...r.slice(1)); }
   catch (e) { if (n !== seq || (quiet && last)) return; 
     html = `<h1>Couldn't load this</h1><div class="err"><p>${esc(mode.saved ? e.message : navigator.onLine === false ? 'Your phone looks offline.' : e.message)}</p></div><button class="btn" data-retry>Try again</button> <button class="back" style="margin-left:14px" data-back>‹ Back</button>`; }
   if (n !== seq) return;
   const s = $('#saved'); if (mode.saved && s.hidden) { s.hidden = false; s.textContent = `Preview with scores saved ${new Date(mode.saved.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}. Not live.`; }
+  else if (!mode.saved) { s.hidden = !mode.old; if (mode.old) s.textContent = `${navigator.onLine === false ? 'Your phone looks offline' : 'ESPN is not answering'}. Showing what was saved ${dayName(mode.old) === 'Today' ? '' : dayName(mode.old) + ' '}at ${time(mode.old)}. Still trying.`; }
   if (html === last) return;
   const open = [...view.querySelectorAll('details[open]')].map(d => d.id), sc = [...view.querySelectorAll('.chips,.scroll')].map(c => c.scrollLeft);
   view.innerHTML = last = html;
@@ -201,7 +214,8 @@ view.addEventListener('click', e => {
   if (d.push) return pushAct(d.push, b);
   if ('back' in d) return history.length > 1 ? history.back() : void (location.hash = 'home');
   if ('retry' in d) return draw();
-  if (d.scores) ui.scores = d.scores; if (d.day) ui.day += +d.day; if (d.stand) ui.stand = d.stand;
+  if (d.jump) return $('#' + d.jump)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
+  if (d.scores) ui.scores = d.scores; if (d.day) ui.day = d.day; if (d.week) ui.week = d.week; if (d.stand) ui.stand = d.stand;
   if (d.sview) ui.standView[ui.stand] = d.sview; if (d.news) ui.news = d.news; if (d.box) ui.box = +d.box;
   if (d.gostand) { ui.stand = d.gostand; keep(); location.hash = 'standings'; return; }
   if (d.del) fol.splice(+d.del, 1);
@@ -271,7 +285,8 @@ async function watch() {
   if (ns.length) seenNews = new Set([...(seenNews || []), ...ns.map(a => a.id)]);
 }
 const tick = () => { if (!document.hidden && !mode.saved && route()[0] !== 'following') draw(true); };
-setInterval(tick, 20e3); setInterval(watch, 30e3);
+setInterval(tick, 20e3); setInterval(() => { if (route()[0] === 'game' && view.querySelector('.top .live')) tick(); }, 10e3); // live games refresh faster
+ setInterval(watch, 30e3);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); watch(); } });
 draw().then(watch);
 if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window) navigator.serviceWorker.register('sw.js').catch(() => {});

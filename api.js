@@ -1,6 +1,8 @@
 // All sports data goes through this file. To change provider, rewrite only this file.
 // Browsers can't load the feed directly, so the app asks its own server (worker.js). Node scripts go direct.
-const HOST = typeof document === 'undefined' ? 'https://site.api.espn.com' : '/espn';
+// Two addresses serve the same data; the second is used only when the first is down.
+export const FEEDS = ['https://site.api.espn.com', 'https://site.web.api.espn.com'];
+const PAGE = typeof document !== 'undefined';
 export const LEAGUES = {
   nba:   { n: 'NBA', p: 'basketball/nba', s: 'bk' },
   nfl:   { n: 'NFL', p: 'football/nfl', s: 'fb' },
@@ -20,8 +22,14 @@ export const NEWS_ONLY = {
   tennis: { n: 'Tennis', p: 'tennis/atp' }, ufc: { n: 'UFC', p: 'mma/ufc' },
 };
 
+export async function feed(path, opt = {}) {
+  let r; for (const f of FEEDS) {
+    try { r = await fetch(f + path, { headers: { accept: 'application/json', 'user-agent': 'DemSports personal scores app' }, signal: AbortSignal.timeout(6000), ...opt }); if (r.status < 500) return r; } catch {}
+  }
+  if (r) return r; throw new Error('The sports feed did not answer');
+}
 async function get(path) {
-  const r = await fetch(HOST + path, { signal: AbortSignal.timeout(12000), ...(HOST[0] === '/' ? {} : { headers: { 'user-agent': 'DemSports personal scores app' } }) });
+  const r = PAGE ? await fetch('/espn' + path, { signal: AbortSignal.timeout(14000) }) : await feed(path);
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'This copy of DemSports has no score server. Use your Cloudflare link.');
   return r.json();
 }
@@ -73,9 +81,70 @@ const injury = i => ({
   back: i.details?.returnDate || '', at: i.date || '',
 });
 
+// Days are written 20261225. The feed's day is a US Eastern one.
+const ymdET = d => new Date(d).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }).replace(/-/g, '');
+const shift = (d, n) => new Date(Date.UTC(+d.slice(0, 4), d.slice(4, 6) - 1, +d.slice(6) + n)).toISOString().slice(0, 10).replace(/-/g, '');
+const flatDay = s => s.slice(0, 10).replace(/-/g, '');
+
+// Everything the gamecast draws
+function castOf(d, g, lg) {
+  if (g.state === 'pre' || g.off) return null;
+  const s = LEAGUES[lg].s, wp = (d.winprobability || []).map(w => w.homeWinPercentage).filter(w => w != null), step = Math.max(1, wp.length / 120);
+  const one = p => ({ t: p.text || p.type?.text || '', c: p.clock?.displayValue || '', per: p.period?.displayValue || (p.period?.number ? (s === 'fb' ? 'Q' : 'Period ') + p.period.number : ''), a: p.awayScore, h: p.homeScore, score: !!p.scoringPlay });
+  const out = { s, win: wp.length ? [...Array.from({ length: Math.ceil(wp.length / step) }, (_, i) => wp[Math.floor(i * step)]), wp.at(-1)] : [], plays: [], shots: [], drives: [], arc: lg === 'nba' ? 23.75 : 22.15 };
+  const all = d.plays || [];
+  if (s === 'sc') out.plays = (d.commentary?.length ? d.commentary : d.keyEvents || []).map(c => ({ t: c.text || '', c: c.time?.displayValue || c.clock?.displayValue || '', per: '' })).filter(p => p.t);
+  else if (s === 'bb') { out.plays = all.filter(p => p.type?.text === 'Play Result' && p.text).map(p => ({ ...one(p), c: (p.period?.type || '').slice(0, 3) + ' ' + (p.period?.number || ''), per: [p.period?.type, p.period?.displayValue].filter(Boolean).join(' of the ') }));
+    const l = all.at(-1), n = l?.resultCount; if (n && l.outs != null) out.count = { balls: n.balls, strikes: n.strikes, outs: l.outs }; }
+  else if (s === 'fb') {
+    const dr = [...new Map([...(d.drives?.previous || []), ...(d.drives?.current ? [d.drives.current] : [])].map(x => [x.id, x])).values()].filter(x => x.plays?.length);
+    out.drives = dr.map(x => { const team = String(x.team?.id || ''), l = [...x.plays].reverse().find(p => p.end?.yardLine != null && String(p.end.team?.id || team) === team && !/timeout|end (of )?/i.test(p.type?.text || '')), n = l?.end;
+      return { id: String(x.id), team, result: x.displayResult || x.result || '', desc: x.description || '', from: x.start?.yardLine ?? null,
+        to: /^(TD|Touchdown)$/i.test(x.result || '') ? (team === g.home.id ? 100 : 0) : x.displayResult && x.end?.yardLine != null ? x.end.yardLine : n?.yardLine ?? x.end?.yardLine ?? x.start?.yardLine ?? null,
+        now: n ? { down: n.down, dist: n.distance, at: n.yardLine, text: n.down > 0 ? n.downDistanceText || '' : '' } : null, plays: x.plays.map(one) }; });
+  } else {
+    // Hockey plays come with time elapsed; show time left, like TV
+    const left = p => { const m = s === 'hk' && (p.clock?.displayValue || '').match(/^(\d+):(\d\d)$/); if (!m) return p.clock?.displayValue || '';
+      const t = Math.max(0, (p.period?.number > 3 && d.header?.season?.type !== 3 ? 300 : 1200) - m[1] * 60 - +m[2]); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
+    out.plays = all.filter(p => p.text).map(p => ({ ...one(p), c: left(p) }));
+    const spot = p => Math.abs(p.coordinate?.x) < 200 && Math.abs(p.coordinate?.y) < 200;
+    if (s === 'bk') out.shots = all.filter(p => p.shootingPlay && spot(p) && !/free throw/i.test(p.text + p.type?.text)).map(p => ({ x: p.coordinate.x, y: Math.max(-4, Math.min(85, p.coordinate.y)), team: String(p.team?.id), in: !!p.scoringPlay }));
+    else { // teams swap ends each period, so turn the rink until the away team always shoots left, under its score
+      const by = {}; for (const p of all) if (/^(shot|goal)/i.test(p.type?.text || '') && spot(p)) (by[p.period?.number] ??= []).push({ x: p.coordinate.x, y: p.coordinate.y, team: String(p.team?.id), in: !!p.scoringPlay });
+      out.shots = Object.values(by).flatMap(l => { const f = l.reduce((n, p) => n + (p.team === g.home.id ? p.x : -p.x), 0) < 0 ? -1 : 1; return l.map(p => ({ ...p, x: p.x * f, y: p.y * f })); });
+    }
+  }
+  return out;
+}
+
 export const raw = {
+  // Weeks of a football season: [{ k: '2-17', n: 'Week 17', from, to }]
+  async weeks(lg) {
+    const d = await get(`${site(lg)}/scoreboard?limit=1`);
+    return (d.leagues?.[0]?.calendar || []).filter(s => s.entries && s.value !== '4').flatMap(s => s.entries.map(e => ({ k: s.value + '-' + e.value, n: e.label, from: flatDay(e.startDate), to: flatDay(new Date(new Date(e.endDate) - 9 * 36e5).toISOString()) })));
+  },
+  async weekDays(lg, k) { return [...new Set((await raw.board(lg, 'w' + k)).map(g => ymdET(g.date)))].sort(); },
+  // Days with games around a given day, so the app never offers an empty one
+  async days(lg, day) {
+    if (lg === 'intl') { // no published calendar, so look outward
+      const has = async d => (await api('board', lg, d)).length > 0, look = async s => { for (let i = 1; i < 8; i++) if (await has(shift(day, s * i))) return shift(day, s * i); };
+      const [a, b, c] = await Promise.all([look(-1), has(day).then(y => y && day), look(1)]); return [a, b, c].filter(Boolean);
+    }
+    if (LEAGUES[lg].s === 'fb') {
+      const w = await api('weeks', lg), out = new Set(), add = async x => (await api('weekDays', lg, x.k)).forEach(d => out.add(d)), any = f => [...out].some(f);
+      await Promise.all(w.filter(x => x.from <= day && day <= x.to).map(add));
+      for (const x of w.filter(x => x.to < day).slice(-3).reverse()) { if (any(d => d < day)) break; await add(x); }
+      for (const x of w.filter(x => x.from > day).slice(0, 3)) { if (any(d => d > day)) break; await add(x); }
+      return [...out].sort();
+    }
+    const season = async d => { const l = (await get(`${site(lg)}/scoreboard?limit=1&dates=${d}${(LEAGUES[lg].q || '').replace(/&limit=\d+/, '')}`)).leagues?.[0] || {}, list = (l.calendar || []).filter(x => typeof x === 'string').map(flatDay);
+      if (!list.length || l.calendarIsWhitelist !== false) return list;
+      const off = new Set(list), out = []; for (let x = flatDay(l.calendarStartDate); x < flatDay(l.calendarEndDate); x = shift(x, 1)) if (!off.has(x)) out.push(x); return out; }; // baseball lists its days off instead
+    const now = await season(day), old = now.some(d => d < day) ? [] : await season(shift(day, -120));
+    return [...new Set([...old, ...now])].sort();
+  },
   async board(lg, day) {
-    const d = await get(`${site(lg)}/scoreboard?${day === 'week' ? '' : 'dates=' + day}${LEAGUES[lg].q || ''}`);
+    const wk = day.match(/^w(\d+)-(\d+)$/), d = await get(`${site(lg)}/scoreboard?${wk ? `week=${wk[2]}&seasontype=${wk[1]}` : 'dates=' + day}${LEAGUES[lg].q || ''}`);
     return (d.events || []).map(e => event(e, lg)).filter(Boolean);
   },
   async news(lg) {
@@ -149,10 +218,9 @@ export const raw = {
     for (const t of d.leaders || []) for (const c of t.leaders || []) { const l = c.leaders?.[0];
       if (l) leaders.push({ id: String(t.team?.id), k: c.displayName || c.name, n: l.athlete?.shortName || l.athlete?.displayName || '', v: l.displayValue || '' }); }
     const src = d.scoringPlays?.length ? d.scoringPlays : lg === 'mlb' || LEAGUES[lg].s === 'hk' ? (d.plays || []).filter(p => p.scoringPlay)
-      : LEAGUES[lg].s === 'sc' ? (d.keyEvents || []).filter(p => p.scoringPlay) : (d.plays || []).slice(-15).reverse();
+      : [];
     return {
-      g, known, inj, odds, stats, box, leaders,
-      playsTitle: LEAGUES[lg].s === 'bk' ? 'Latest plays' : 'Scoring plays',
+      g, cast: castOf(d, g, lg), known, inj, odds, stats, box, leaders,
       plays: src.map(p => ({ t: p.text || p.type?.text || '', c: [p.period?.displayValue || (p.period?.number ? 'P' + p.period.number : ''), p.clock?.displayValue].filter(Boolean).join(' '),
         a: p.awayScore, h: p.homeScore, id: String(p.team?.id || '') })).filter(p => p.t),
       news: (d.news?.articles || []).map(a => article(a, lg)).filter(a => a.head).slice(0, 6),
@@ -162,15 +230,25 @@ export const raw = {
 
 // Short cache so tabs feel instant. If a saved snapshot.json sits beside the app and the network
 // is blocked (the preview), use it and say so.
-export const mode = { saved: null };
-const cache = new Map(), TTL = { board: 15e3, game: 12e3, news: 120e3, standings: 300e3, team: 120e3, teams: 864e5, injuries: 300e3 };
+export const mode = { saved: null, old: 0 }; // old: when the phone's own saved copy is on screen, the time it was saved
+const cache = new Map(), TTL = { board: 15e3, game: 8e3, weeks: 36e5, weekDays: 36e5, days: 36e5, news: 120e3, standings: 300e3, team: 120e3, teams: 864e5, injuries: 300e3 };
 let snap;
+// The phone keeps the last good answer to everything it loads, for when the feed or the connection is down
+const SHELF = 'demsports-data', shelf = PAGE && 'caches' in globalThis ? caches.open(SHELF).catch(() => null) : null, put = new Map();
+async function store(key, v) {
+  if (!shelf || Date.now() - (put.get(key) || 0) < 3e4) return; put.set(key, Date.now());
+  try { const c = await shelf; await c?.put('/saved/' + key, new Response(JSON.stringify(v), { headers: { 'x-at': String(Date.now()) } })); } catch {}
+}
+async function recall(key) { try { const r = await (await shelf)?.match('/saved/' + key); return r && { at: +r.headers.get('x-at'), v: await r.json() }; } catch {} }
+shelf?.then(async c => { const k = await c.keys(); for (const x of k.slice(0, Math.max(0, k.length - 200))) await c.delete(x); }).catch(() => {});
 export async function api(kind, ...args) {
   const key = [kind, ...args].join(':');
   if (mode.saved) return pick(key);
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < TTL[kind]) return hit.p;
-  const p = raw[kind](...args).catch(async err => {
+  if (hit && Date.now() - hit.at < TTL[kind]) { if (hit.old) mode.old = Math.min(mode.old || Infinity, hit.old); return hit.p; }
+  const p = raw[kind](...args).then(v => { store(key, v); return v; }).catch(async err => {
+    const mem = await recall(key), e = cache.get(key);
+    if (mem) { if (e?.p === p) { e.old = mem.at; e.at = Math.min(e.at, Date.now() - TTL[kind] + 1e4); } mode.old = Math.min(mode.old || Infinity, mem.at); return mem.v; } // tries again in 10 seconds
     cache.delete(key);
     snap ??= fetch('./snapshot.json').then(r => r.ok ? r.json() : null).catch(() => null);
     const s = await snap; if (!s) throw err;
