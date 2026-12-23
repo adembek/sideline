@@ -5,6 +5,7 @@ import { raw, LEAGUES, NEWS_ONLY } from './api.js';
 import { changes, title, newsworthy } from './alerts.js';
 import { newKeys, send } from './push.js';
 import { judge, worthReading } from './editor.js';
+import { BACKUPS } from './backup.js';
 
 const PUSH_HOSTS = /^(web\.push\.apple\.com|fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[a-z0-9-]+\.notify\.windows\.com)$/;
 const KINDS = ['start', 'period', 'close', 'final', 'news', 'breaking', 'offbeat'], MAX_PHONES = 20, NEWS_EVERY = 5 * 60e3;
@@ -67,8 +68,8 @@ export class Watcher extends DurableObject {
   }
 
   async look(last) {
-    const phones = await this.phones(), wanted = new Set(phones.flatMap(([, p]) => p.teams)), lgs = [...new Set([...wanted].map(t => t.split(':')[0]))];
-    const fetchAll = async kind => (await Promise.all((kind === 'board' ? lgs : [...new Set([...lgs, ...ALL_NEWS])]).map(l => (kind === 'board' ? raw.board(l, sportsDay()) : raw.news(l)).catch(e => { last.errors.push(`${kind} ${l}: ${e.message}`); return []; })))).flat();
+    const phones = await this.phones(), wanted = new Set(phones.flatMap(([, p]) => p.teams)), lgs = [...new Set([...wanted].map(t => t.split(':')[0]))]; let down = false;
+    const fetchAll = async kind => (await Promise.all((kind === 'board' ? lgs : [...new Set([...lgs, ...ALL_NEWS])]).map(l => (kind === 'board' ? raw.board(l, sportsDay()) : raw.news(l)).catch(async e => { last.errors.push(`${kind} ${l}: ${e.message}`); if (kind === 'board') { down = true; return await BACKUPS[l]?.board(sportsDay()).catch(() => []) ?? []; } return []; })))).flat();
     const queue = [], tell = (teams, kind, msg) => { for (const [id, p] of phones) if (p.alerts[kind] !== false && (!teams || teams.some(t => p.teams.includes(t))) && !queue.some(q => q[0] === id && q[2].tag === msg.tag)) queue.push([id, p, msg]); }; // null teams means everyone
 
     const was = await this.kv.get('games') || {}, now = {}, games = await fetchAll('board'); let live = 0, soonest = Infinity;
@@ -86,7 +87,7 @@ export class Watcher extends DurableObject {
     await this.kv.put(save);
     const res = await Promise.all(queue.slice(0, 25).map(([id, p, m]) => this.push(id, p, m)));
     last.sent = res.filter(s => s < 300).length; last.refused = res.length - last.sent; if (last.refused) last.errors.push('push ' + res.filter(s => s >= 300).join());
-    return live ? 20e3 : Math.max(20e3, Math.min(NEWS_EVERY, soonest > 0 ? soonest : 30e3));
+    return live ? 20e3 : Math.max(20e3, Math.min(down ? 60e3 : NEWS_EVERY, soonest > 0 ? soonest : 30e3));
   }
 
   async readNews(all, phones, wanted, tell, save, last) {

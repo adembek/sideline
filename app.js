@@ -195,13 +195,14 @@ async function draw(quiet) {
   if (!quiet && key !== lastRoute) { view.innerHTML = '<p class="wait">Loading</p>'; last = ''; scrollTo(0, 0); }
   lastRoute = key;
   document.querySelectorAll('#tabs a').forEach(a => a.hash === '#' + r[0] ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-  let html; mode.old = 0;
+  let html; mode.old = 0; mode.backup.clear();
   try { if (r[1] && !LEAGUES[r[1]]) throw new Error('Unknown league'); html = await pages[r[0]](...r.slice(1)); }
   catch (e) { if (n !== seq || (quiet && last)) return; 
     html = `<h1>Couldn't load this</h1><div class="err"><p>${esc(mode.saved ? e.message : navigator.onLine === false ? 'Your phone looks offline.' : e.message)}</p></div><button class="btn" data-retry>Try again</button> <button class="back" style="margin-left:14px" data-back>‹ Back</button>`; }
   if (n !== seq) return;
   const s = $('#saved'); if (mode.saved && s.hidden) { s.hidden = false; s.textContent = `Preview with scores saved ${new Date(mode.saved.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}. Not live.`; }
-  else if (!mode.saved) { s.hidden = !mode.old; if (mode.old) s.textContent = `${navigator.onLine === false ? 'Your phone looks offline' : 'ESPN is not answering'}. Showing what was saved ${dayName(mode.old) === 'Today' ? '' : dayName(mode.old) + ' '}at ${time(mode.old)}. Still trying.`; }
+  else if (!mode.saved) { s.hidden = !mode.old && !mode.backup.size; const b = [...mode.backup].map(l => LEAGUES[l].n).join(', ');
+    if (!s.hidden) s.textContent = `${navigator.onLine === false ? 'Your phone looks offline' : 'ESPN is not answering'}. ${b ? `${b} is from a backup: schedules and final scores, but no live scores. ` : ''}${mode.old ? `${b ? 'Everything else' : 'This'} was saved ${dayName(mode.old) === 'Today' ? '' : dayName(mode.old) + ' '}at ${time(mode.old)}. ` : ''}Still trying.`; }
   if (html === last) return;
   const open = [...view.querySelectorAll('details[open]')].map(d => d.id), sc = [...view.querySelectorAll('.chips,.scroll')].map(c => c.scrollLeft);
   view.innerHTML = last = html;

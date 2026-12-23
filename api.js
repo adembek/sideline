@@ -3,6 +3,7 @@
 // Two addresses serve the same data; the second is used only when the first is down.
 export const FEEDS = ['https://site.api.espn.com', 'https://site.web.api.espn.com'];
 const PAGE = typeof document !== 'undefined';
+import { BACKUPS } from './backup.js';
 export const LEAGUES = {
   nba:   { n: 'NBA', p: 'basketball/nba', s: 'bk' },
   nfl:   { n: 'NFL', p: 'football/nfl', s: 'fb' },
@@ -123,7 +124,7 @@ export const raw = {
     const d = await get(`${site(lg)}/scoreboard?limit=1`);
     return (d.leagues?.[0]?.calendar || []).filter(s => s.entries && s.value !== '4').flatMap(s => s.entries.map(e => ({ k: s.value + '-' + e.value, n: e.label, from: flatDay(e.startDate), to: flatDay(new Date(new Date(e.endDate) - 9 * 36e5).toISOString()) })));
   },
-  async weekDays(lg, k) { return [...new Set((await raw.board(lg, 'w' + k)).map(g => ymdET(g.date)))].sort(); },
+  async weekDays(lg, k) { return [...new Set((await api('board', lg, 'w' + k)).map(g => ymdET(g.date)))].sort(); },
   // Days with games around a given day, so the app never offers an empty one
   async days(lg, day) {
     if (lg === 'intl') { // no published calendar, so look outward
@@ -230,7 +231,7 @@ export const raw = {
 
 // Short cache so tabs feel instant. If a saved snapshot.json sits beside the app and the network
 // is blocked (the preview), use it and say so.
-export const mode = { saved: null, old: 0 }; // old: when the phone's own saved copy is on screen, the time it was saved
+export const mode = { saved: null, old: 0, backup: new Set() }; // old: when the phone's own saved copy is on screen, the time it was saved
 const cache = new Map(), TTL = { board: 15e3, game: 8e3, weeks: 36e5, weekDays: 36e5, days: 36e5, news: 120e3, standings: 300e3, team: 120e3, teams: 864e5, injuries: 300e3 };
 let snap;
 // The phone keeps the last good answer to everything it loads, for when the feed or the connection is down
@@ -245,9 +246,11 @@ export async function api(kind, ...args) {
   const key = [kind, ...args].join(':');
   if (mode.saved) return pick(key);
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < TTL[kind]) { if (hit.old) mode.old = Math.min(mode.old || Infinity, hit.old); return hit.p; }
+  if (hit && Date.now() - hit.at < TTL[kind]) { if (hit.old) mode.old = Math.min(mode.old || Infinity, hit.old); if (hit.backup) mode.backup.add(args[0]); return hit.p; }
   const p = raw[kind](...args).then(v => { store(key, v); return v; }).catch(async err => {
     const mem = await recall(key), e = cache.get(key);
+    const alt = await fromBackup(kind, args, mem);
+    if (alt) { if (e?.p === p) { e.backup = true; e.at = Math.min(e.at, Date.now() - TTL[kind] + 1e4); } mode.backup.add(args[0]); return alt; }
     if (mem) { if (e?.p === p) { e.old = mem.at; e.at = Math.min(e.at, Date.now() - TTL[kind] + 1e4); } mode.old = Math.min(mode.old || Infinity, mem.at); return mem.v; } // tries again in 10 seconds
     cache.delete(key);
     snap ??= fetch('./snapshot.json').then(r => r.ok ? r.json() : null).catch(() => null);
@@ -256,6 +259,18 @@ export async function api(kind, ...args) {
   });
   cache.set(key, { at: Date.now(), p });
   return p;
+}
+// Another source for the same thing, if there is one and it beats what the phone saved
+async function fromBackup(kind, [lg, ...rest], mem) {
+  const get = BACKUPS[lg]?.[kind]; if (!get) return;
+  if (mem && (kind === 'game' && mem.v.g.state === 'post' || /standings|weeks/.test(kind) && Date.now() - mem.at < 12 * 36e5)) return;
+  try {
+    const v = await get(...rest);
+    if (kind === 'game') { const i = await recall('injuries:' + lg); if (i) { v.known = true; v.inj = { [v.g.away.id]: i.v[v.g.away.id] || [], [v.g.home.id]: i.v[v.g.home.id] || [] }; } }
+    // Keep the saved game's extra details, such as the TV channel, and take the backup's result
+    if (kind === 'board' && mem) return v.map(g => { const m = mem.v.find(x => x.id === g.id); return m ? { ...m, date: g.date, tbd: g.tbd, state: g.state, off: g.off || (g.state === 'pre' && m.off), detail: g.detail || m.detail, sit: '', away: { ...m.away, score: g.away.score, win: g.away.win }, home: { ...m.home, score: g.home.score, win: g.home.win } } : g; });
+    return v;
+  } catch {}
 }
 function pick(key) {
   if (key in mode.saved.data) return mode.saved.data[key];
