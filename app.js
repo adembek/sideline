@@ -16,8 +16,22 @@ const DEFAULT = [L('ncaam'), T('nba', '13', 'Los Angeles Lakers', 'LAL', '552583
   P('Adam Schefter'), P('Shams Charania'), T('nba', '18', 'New York Knicks', 'NY', '1d428a'), P('Heather Dinich')];
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('sideline.' + k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('sideline.' + k, JSON.stringify(v)); } catch {} } };
-let fol = store.get('following', DEFAULT);
-let alerts = { start: true, period: true, close: true, final: true, news: true, breaking: true, offbeat: true, ...store.get('alerts', {}) };
+const KINDS = ['start', 'period', 'close', 'final', 'news', 'breaking', 'offbeat'], every = on => Object.fromEntries(KINDS.map(k => [k, on]));
+// A second copy of the choices. Unlike the first, a Home Screen app may be able to read what was picked in Safari.
+const COPY = 'demsports-mine', saveCopy = () => { try { caches.open(COPY).then(c => c.put('/choices', new Response(JSON.stringify({ fol, alerts, setup: store.get('setup', 1) })))).catch(() => {}); } catch {} };
+// New phones start with nothing picked and see the setup page. Phones that used the app before setup existed keep their list.
+async function begin() {
+  let had = store.get('following', null) || store.get('alerts', null) || store.get('ui', null), copy;
+  if (store.get('following', null)) return;
+  try { copy = await (await caches.match('/choices', { cacheName: COPY }))?.json(); had ||= (await caches.keys()).some(k => /^demsports-\d/.test(k)); } catch {}
+  if (copy) { store.set('following', copy.fol); store.set('alerts', copy.alerts); store.set('setup', copy.setup); }
+  else if (had) store.set('following', DEFAULT);
+  else { store.set('following', []); store.set('alerts', every(false)); store.set('setup', 0); }
+}
+if (store.get('setup', null) === null && store.get('following', null)) store.set('first', 1); // had a list before setup existed
+await begin(); if (store.get('setup', null) === null) store.set('first', 1);
+let fol = store.get('following', []);
+let alerts = { ...every(true), ...store.get('alerts', {}) }; saveCopy();
 const ui = { scores: 'mine', day: '', week: '', stand: 'nba', standView: {}, conf: {}, news: 'all', box: 0, ...store.get('ui', {}), day: '', week: '' };
 const keep = () => store.set('ui', ui);
 const myTeams = () => fol.filter(f => f.k === 'team'), mine = (lg, id) => fol.some(f => f.k === 'team' && f.lg === lg && f.id === id);
@@ -80,6 +94,10 @@ const stepper = (act, label, prev, next) => `<div class="day">${prev ? `<button 
 const aboutMine = a => a.teams.some(t => mine(a.lg, t));
 
 /* ---------- pages ---------- */
+const PICK = ['nba', 'nfl', 'nhl', 'mlb', 'wnba', 'epl', 'mls'], nm = f => f.k === 'league' ? LEAGUES[f.lg].n : f.name;
+const switches = () => [['start', 'Game start'], ['period', 'End of quarter or period'], ['close', 'Close game'], ['final', 'Final score'], ['news', 'Team news'], ['breaking', 'Breaking news, all sports'], ['offbeat', 'Kinda, sorta sports']]
+  .map(([k, n]) => `<label class="sw">${n}<input type="checkbox" id="al-${k}" data-alert="${k}"${alerts[k] ? ' checked' : ''}></label>`).join('');
+const none = t => `<p class="none">${t}</p><div class="chips"><a href="#setup">Pick teams and leagues</a></div>`;
 const pages = {
   async home() {
     const lgs = [...new Set(myTeams().map(t => t.lg))];
@@ -92,7 +110,7 @@ const pages = {
     const next = uniq(teams.map(t => t.games.filter(g => g.state === 'pre' && new Date(g.date) > now()).sort((a, b) => new Date(a.date) - new Date(b.date))[0] || t.next)
       .filter(g => ahead(g) && !has.has(g.lg + g.id))).sort((a, b) => new Date(a.date) - new Date(b.date));
     const h1 = now().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
-    return `<div class="brand"><img src="logo-512.png" alt="">DemSports</div><h1>${h1}</h1>${today.length ? `<div class="cards">${today.map(g => card(g)).join('')}</div>` : '<p class="none">None of your teams play today.</p>'}
+    return `<div class="brand"><img src="logo-512.png" alt="">DemSports</div><h1>${h1}</h1>${today.length ? `<div class="cards">${today.map(g => card(g)).join('')}</div>` : myTeams().length ? '<p class="none">None of your teams play today.</p>' : none('You are not following any teams yet.')}
       ${next.length ? `<h2>Coming up</h2><div class="rows">${next.map(g => row(g, `${esc(dayName(g.date))}<div class="mut">${g.off ? esc(g.detail) : g.tbd ? 'TBD' : time(g.date)}</div>`)).join('')}</div>` : ''}
       <h2>Top news</h2><div class="news">${news.slice(0, 12).map(art).join('') || '<p class="none">News did not load. It will retry shortly.</p>'}</div>
       <div class="chips"><a href="#news">All news</a></div>`;
@@ -104,6 +122,7 @@ const pages = {
       for (const g of w[i] ? (await api('board', 'nfl', 'w' + w[i].k)).sort((a, b) => new Date(a.date) - new Date(b.date)) : []) (by[dayName(g.date)] ??= []).push(g);
       return tabs + stepper('week', w[i]?.n || 'NFL', w[i - 1]?.k, w[i + 1]?.k) + (Object.entries(by).map(([d, g]) => `<h2>${esc(d)}</h2><div class="rows">${g.map(x => row(x)).join('')}</div>`).join('') || '<p class="none">No NFL games are scheduled yet.</p>');
     }
+    if (ui.scores === 'mine' && !myLeagues().length && !myTeams().length) return tabs + none('Pick your leagues and teams to see their games here.');
     const lgs = ui.scores === 'mine' ? myLeagues() : [ui.scores], want = ui.day || ymd(now()), { at: day, prev, next } = await gameDays(lgs, want);
     const extra = ui.scores === 'mine' ? [...new Set(myTeams().map(t => t.lg))].filter(l => !lgs.includes(l)) : [];
     const all = await many([...lgs, ...extra].map(l => api('board', l, day).then(g => [l, extra.includes(l) ? g.filter(isMine) : g])));
@@ -182,19 +201,30 @@ const pages = {
       ${inj ? `<h2>Injuries</h2>${il.map(i => `<div class="inj"><b>${esc(i.name)} <span class="mut sm">${esc(i.pos)}</span></b><span class="s ${/out|reserve|doubt/i.test(i.status) ? 'out' : 'q'}">${esc(i.status)}</span> <span class="sm mut">${esc(i.what)}</span></div>`).join('') || '<p class="mut">None reported</p>'}` : ''}
       ${mineNews.length ? `<h2>News</h2><div class="news">${mineNews.map(art).join('')}</div>` : ''}`;
   },
+  async setup() {
+    const lg = PICK.includes(ui.pick) ? ui.pick : 'nba', ts = await api('teams', lg).catch(() => []), on = f => fol.some(x => x.k === f.k && x.lg === f.lg && x.id === f.id);
+    const pick = (f, html) => `<button data-toggle="${esc(JSON.stringify(f))}" aria-pressed="${on(f)}">${html}</button>`;
+    const phone = /iPhone|iPad/.test(navigator.userAgent) && !standalone;
+    return `<div class="brand"><img src="logo-512.png" alt="">DemSports</div><h1>Make it yours</h1><p class="mut">Pick what you want to follow. You can change it anytime in Following.</p>
+      ${phone ? '<div class="err"><b>Do this first</b><p>Tap Share, then Add to Home Screen, and set it up from the new icon. Alerts only work from there.</p></div>' : ''}
+      <h2>Leagues</h2><div class="pick small">${Object.keys(LEAGUES).map(k => pick(L(k), esc(LEAGUES[k].n))).join('')}</div>
+      <h2>Teams</h2>${chips(PICK.map(k => [k, LEAGUES[k].n]), lg, 'pick')}<div class="pick">${[...ts].sort((a, b) => a.name.localeCompare(b.name)).map(t => pick(T(t.lg, t.id, t.name, t.ab, t.color, t.logo), logo(t) + `<span>${esc(t.name)}</span>`)).join('') || '<p class="none">Teams did not load. Tap the league to try again.</p>'}</div>
+      <h2>Colleges and reporters</h2><label class="sm mut" for="find">Search for anything else</label><input type="search" id="find" placeholder="Try UCLA or Shams Charania" autocomplete="off"><div id="found"></div>
+      <h2>Alerts</h2><p class="mut">Turn on the ones you want.</p>${switches()}${await pushBox()}
+      <h2>Following</h2><p class="mut">${esc(fol.map(nm).join(', ')) || 'Nothing yet.'}</p>
+      <div style="margin:20px 0"><button class="btn" data-done>Done</button></div>`;
+  },
   async following() {
-    const nm = f => f.k === 'team' ? f.name : f.k === 'league' ? LEAGUES[f.lg].n : f.name;
-    const sw = (k, n) => `<label class="sw">${n}<input type="checkbox" id="al-${k}" data-alert="${k}"${alerts[k] ? ' checked' : ''}></label>`;
-    return `<h1>Following</h1><h2>Alerts</h2>${await pushBox()}${sw('start', 'Game start')}${sw('period', 'End of quarter or period')}${sw('close', 'Close game')}${sw('final', 'Final score')}${sw('news', 'Team news')}${sw('breaking', 'Breaking news, all sports')}${sw('offbeat', 'Kinda, sorta sports')}<h2>Teams, leagues and reporters</h2><label class="sm mut" for="find">Add a team, league or reporter</label><input type="search" id="find" placeholder="Try Dodgers or Premier League" autocomplete="off"><div id="found"></div>
+    return `<h1>Following</h1><h2>Alerts</h2>${await pushBox()}${switches()}<h2>Teams, leagues and reporters</h2><label class="sm mut" for="find">Add a team, league or reporter</label><input type="search" id="find" placeholder="Try Dodgers or Premier League" autocomplete="off"><div id="found"></div>
       ${fol.map((f, i) => `<div class="fol">${f.k === 'team' ? logo(f) : ''}${f.k === 'team' ? `<a href="#team-${f.lg}-${f.id}">${esc(nm(f))} <span class="mut sm">${LEAGUES[f.lg].n}</span></a>` : `<span class="nm">${esc(nm(f))} <span class="mut sm">${f.k === 'league' ? 'League' : 'Reporter'}</span></span>`}
         <button data-up="${i}" aria-label="Move ${esc(nm(f))} up"${i ? '' : ' disabled'}>↑</button><button data-del="${i}" aria-label="Unfollow ${esc(nm(f))}">×</button></div>`).join('')}
-      <div class="chips" style="margin-top:20px"><button data-reset>Restore my original list</button></div>`;
+      <div class="chips" style="margin-top:20px"><a href="#setup">Pick teams and leagues</a>${store.get('first', 0) ? '<button data-reset>Restore my original list</button>' : ''}<button data-wipe>Start over</button></div>`;
   },
 };
 
 /* ---------- drawing and refresh ---------- */
 let seq = 0, last = '', lastRoute = '';
-const route = () => { const m = location.hash.slice(1).match(/^(game|team)-([a-z0-9]+)-(\d+)$/); return m ? [m[1], m[2], m[3]] : [pages[location.hash.slice(1)] && !/^(game|team)$/.test(location.hash.slice(1)) ? location.hash.slice(1) : 'home']; };
+const route = () => { const m = location.hash.slice(1).match(/^(game|team)-([a-z0-9]+)-(\d+)$/); return m ? [m[1], m[2], m[3]] : [pages[location.hash.slice(1)] && !/^(game|team)$/.test(location.hash.slice(1)) ? location.hash.slice(1) : 'home'].map(p => p === 'home' && store.get('setup', 1) === 0 ? 'setup' : p); };
 async function draw(quiet) {
   const n = ++seq, r = route(), key = r.join('-');
   if (!quiet && key !== lastRoute) { view.innerHTML = '<p class="wait">Loading</p>'; last = ''; scrollTo(0, 0); }
@@ -224,15 +254,19 @@ view.addEventListener('click', e => {
   if (d.scores) ui.scores = d.scores; if (d.day) ui.day = d.day; if (d.week) ui.week = d.week; if (d.stand) ui.stand = d.stand;
   if (d.sview) ui.standView[ui.stand] = d.sview; if (d.news) ui.news = d.news; if (d.box) ui.box = +d.box;
   if (d.gostand) { ui.stand = d.gostand; keep(); location.hash = 'standings'; return; }
+  if (d.pick) ui.pick = d.pick;
+  if ('done' in d) { store.set('setup', 1); const l = [...myLeagues(), ...myTeams().map(t => t.lg)].find(k => !LEAGUES[k].nostand); if (l) ui.stand = l; keep(); saveCopy(); if (location.hash === '#home' || !location.hash) draw(); else location.hash = 'home'; return; }
+  if ('wipe' in d) { if (!confirm('Start over? This clears your teams, leagues, reporters and alerts on this phone.')) return;
+    fol = []; alerts = every(false); store.set('alerts', alerts); store.set('setup', 0); store.set('following', fol); saveCopy(); sync(); location.hash = 'home'; return; }
   if (d.del) fol.splice(+d.del, 1);
   if (d.up) fol.splice(+d.up - 1, 0, fol.splice(+d.up, 1)[0]);
   if ('reset' in d) fol = [...DEFAULT];
-  if (d.toggle) { const f = JSON.parse(d.toggle), i = fol.findIndex(x => x.k === f.k && x.lg === f.lg && x.id === f.id && x.name === (f.k === 'person' ? f.name : x.name)); i < 0 ? fol.unshift(f) : fol.splice(i, 1); }
-  store.set('following', fol); keep(); draw(true); sync();
+  if (d.toggle) { const f = JSON.parse(d.toggle), i = fol.findIndex(x => x.k === f.k && x.lg === f.lg && x.id === f.id && x.name === (f.k === 'person' ? f.name : x.name)); i < 0 ? route()[0] === 'setup' ? fol.push(f) : fol.unshift(f) : fol.splice(i, 1); }
+  store.set('following', fol); saveCopy(); keep(); draw(true); sync();
 });
 view.addEventListener('change', e => { const t = e.target;
   if (t.id === 'conf') { ui.conf[ui.stand] = t.value; keep(); draw(true); }
-  if (t.dataset.alert) { alerts[t.dataset.alert] = t.checked; store.set('alerts', alerts); last = ''; sync(); } });
+  if (t.dataset.alert) { alerts[t.dataset.alert] = t.checked; store.set('alerts', alerts); saveCopy(); last = ''; sync(); } });
 let ft;
 view.addEventListener('input', e => { if (e.target.id !== 'find') return; clearTimeout(ft);
   ft = setTimeout(async () => { const q = e.target.value.trim().toLowerCase(), out = $('#found'); if (q.length < 2) return void (out.innerHTML = '');
@@ -274,7 +308,7 @@ async function pushAct(what, b) {
   } catch (e) { push.note = e.message; }
   last = ''; draw(true);
 }
-mySub().then(s => { if (s && Notification.permission === 'granted') { push.on = true; sync(); if (route()[0] === 'following') draw(true); } }).catch(() => {});
+mySub().then(s => { if (s && Notification.permission === 'granted') { push.on = true; sync(); if (['following', 'setup'].includes(route()[0])) draw(true); } }).catch(() => {});
 navigator.serviceWorker?.addEventListener('message', e => { if (/^#[a-z0-9-]+$/.test(e.data?.go || '')) location.hash = e.data.go; });
 
 /* ---------- alerts while open ---------- */
@@ -290,7 +324,7 @@ async function watch() {
   if (seenNews && alerts.news) ns.filter(a => !seenNews.has(a.id)).slice(0, 2).forEach(a => toast(a.head, 'Team news', a.url || '#news'));
   if (ns.length) seenNews = new Set([...(seenNews || []), ...ns.map(a => a.id)]);
 }
-const tick = () => { if (!document.hidden && !mode.saved && route()[0] !== 'following') draw(true); };
+const tick = () => { if (!document.hidden && !mode.saved && !['following', 'setup'].includes(route()[0])) draw(true); };
 setInterval(tick, 20e3); setInterval(() => { if (route()[0] === 'game' && view.querySelector('.top .live')) tick(); }, 10e3); // live games refresh faster
  setInterval(watch, 30e3);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); watch(); } });

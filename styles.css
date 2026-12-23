@@ -140,3 +140,10 @@ summary::-webkit-details-marker{display:none}
 .day b{font:700 23px/1 var(--d)}
 @media(min-width:900px){#tabs a{max-width:150px}.top .card{border-radius:12px}.top{margin:0}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* setup */
+.pick{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:4px 0 10px}
+.pick.small{grid-template-columns:repeat(auto-fill,minmax(104px,1fr))}
+.pick button{display:flex;align-items:center;gap:9px;min-height:54px;padding:8px 11px;border:2px solid transparent;border-radius:10px;background:var(--up);font-weight:600;text-align:left;line-height:1.2}
+.pick.small button{justify-content:center;text-align:center}
+.pick button[aria-pressed=true]{border-color:var(--ok);background:var(--up2)}
