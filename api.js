@@ -1,5 +1,6 @@
 // All sports data goes through this file. To change provider, rewrite only this file.
-const HOST = 'https://site.api.espn.com';
+// Browsers can't load the feed directly, so the app asks its own server (worker.js). Node scripts go direct.
+const HOST = typeof document === 'undefined' ? 'https://site.api.espn.com' : '/espn';
 export const LEAGUES = {
   nba:   { n: 'NBA', p: 'basketball/nba', s: 'bk' },
   nfl:   { n: 'NFL', p: 'football/nfl', s: 'fb' },
@@ -21,7 +22,7 @@ export const NEWS_ONLY = {
 
 async function get(path) {
   const r = await fetch(HOST + path, { signal: AbortSignal.timeout(12000) });
-  if (!r.ok) throw new Error('Data site answered ' + r.status);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'This copy of Sideline has no score server. Use your Cloudflare link.');
   return r.json();
 }
 const site = lg => '/apis/site/v2/sports/' + (LEAGUES[lg] || NEWS_ONLY[lg]).p;
