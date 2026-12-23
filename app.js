@@ -30,6 +30,13 @@ async function begin() {
 }
 if (store.get('setup', null) === null && store.get('following', null)) store.set('first', 1); // had a list before setup existed
 await begin(); if (store.get('setup', null) === null) store.set('first', 1);
+// The starting list used to go to everyone who opened the link. Only the phone that turned on lock screen alerts keeps it; an untouched copy anywhere else goes blank, once.
+if (!store.get('own', 0)) {
+  const ids = l => l.map(f => [f.k, f.lg, f.id, f.k === 'person' ? f.name : ''].join()).sort().join('|');
+  if (!('Notification' in window && Notification.permission === 'granted') && ids(store.get('following', [])) === ids(DEFAULT)) {
+    store.set('following', []); store.set('alerts', every(false)); store.set('setup', 0); store.set('first', 0); }
+  store.set('own', 1);
+}
 let fol = store.get('following', []);
 let alerts = { ...every(true), ...store.get('alerts', {}) }; saveCopy();
 const ui = { scores: 'mine', day: '', week: '', stand: 'nba', standView: {}, conf: {}, news: 'all', box: 0, ...store.get('ui', {}), day: '', week: '' };
@@ -324,9 +331,13 @@ async function watch() {
   if (seenNews && alerts.news) ns.filter(a => !seenNews.has(a.id)).slice(0, 2).forEach(a => toast(a.head, 'Team news', a.url || '#news'));
   if (ns.length) seenNews = new Set([...(seenNews || []), ...ns.map(a => a.id)]);
 }
-const tick = () => { if (!document.hidden && !mode.saved && !['following', 'setup'].includes(route()[0])) draw(true); };
+let stale = false; // a new version is ready: load it at the next quiet moment
+const tick = () => { if (stale && !document.hidden && !['following', 'setup'].includes(route()[0])) return location.reload(); if (!document.hidden && !mode.saved && !['following', 'setup'].includes(route()[0])) draw(true); };
 setInterval(tick, 20e3); setInterval(() => { if (route()[0] === 'game' && view.querySelector('.top .live')) tick(); }, 10e3); // live games refresh faster
  setInterval(watch, 30e3);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); watch(); } });
 draw().then(watch);
-if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window) {
+  if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => { stale = true; });
+  navigator.serviceWorker.register('sw.js').then(r => document.addEventListener('visibilitychange', () => { if (!document.hidden) r.update().catch(() => {}); })).catch(() => {});
+}
