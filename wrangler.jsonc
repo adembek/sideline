@@ -2,5 +2,8 @@
   "name": "sideline",
   "main": "worker.js",
   "compatibility_date": "2026-12-01",
-  "assets": { "directory": "." }
+  "assets": { "directory": "." },
+  "durable_objects": { "bindings": [{ "name": "WATCHER", "class_name": "Watcher" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Watcher"] }],
+  "triggers": { "crons": ["*/5 * * * *"] }
 }

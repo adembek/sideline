@@ -7,3 +7,6 @@ snapshot.mjs
 README.md
 .nojekyll
 .assetsignore
+watcher.js
+push.js
+.gitignore

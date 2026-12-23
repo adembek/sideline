@@ -1,4 +1,5 @@
 import { LEAGUES, NEWS_ONLY, api, mode } from './api.js';
+import { changes, title, newsworthy } from './alerts.js';
 const $ = s => document.querySelector(s), view = $('#view');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 
@@ -166,10 +167,9 @@ const pages = {
   async following() {
     const nm = f => f.k === 'team' ? f.name : f.k === 'league' ? LEAGUES[f.lg].n : f.name;
     const sw = (k, n) => `<label class="sw">${n}<input type="checkbox" id="al-${k}" data-alert="${k}"${alerts[k] ? ' checked' : ''}></label>`;
-    return `<h1>Following</h1><label class="sm mut" for="find">Add a team, league or reporter</label><input type="search" id="find" placeholder="Try Dodgers or Premier League" autocomplete="off"><div id="found"></div>
+    return `<h1>Following</h1><h2>Alerts</h2>${await pushBox()}${sw('start', 'Game start')}${sw('period', 'End of quarter or period')}${sw('close', 'Close game')}${sw('final', 'Final score')}${sw('news', 'Team news')}<h2>Teams, leagues and reporters</h2><label class="sm mut" for="find">Add a team, league or reporter</label><input type="search" id="find" placeholder="Try Dodgers or Premier League" autocomplete="off"><div id="found"></div>
       ${fol.map((f, i) => `<div class="fol">${f.k === 'team' ? logo(f) : ''}${f.k === 'team' ? `<a href="#team-${f.lg}-${f.id}">${esc(nm(f))} <span class="mut sm">${LEAGUES[f.lg].n}</span></a>` : `<span class="nm">${esc(nm(f))} <span class="mut sm">${f.k === 'league' ? 'League' : 'Reporter'}</span></span>`}
         <button data-up="${i}" aria-label="Move ${esc(nm(f))} up"${i ? '' : ' disabled'}>↑</button><button data-del="${i}" aria-label="Unfollow ${esc(nm(f))}">×</button></div>`).join('')}
-      <h2>Alerts</h2><p class="mut">These pop up while DemSports is open.</p>${sw('start', 'Game start')}${sw('period', 'End of quarter or period')}${sw('close', 'Close game')}${sw('final', 'Final score')}${sw('news', 'Team news')}
       <div class="chips" style="margin-top:20px"><button data-reset>Restore my original list</button></div>`;
   },
 };
@@ -197,6 +197,7 @@ async function draw(quiet) {
 addEventListener('hashchange', () => { ui.box = 0; draw(); });
 view.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
+  if (d.push) return pushAct(d.push, b);
   if ('back' in d) return history.length > 1 ? history.back() : void (location.hash = 'home');
   if ('retry' in d) return draw();
   if (d.scores) ui.scores = d.scores; if (d.day) ui.day += +d.day; if (d.stand) ui.stand = d.stand;
@@ -206,11 +207,11 @@ view.addEventListener('click', e => {
   if (d.up) fol.splice(+d.up - 1, 0, fol.splice(+d.up, 1)[0]);
   if ('reset' in d) fol = [...DEFAULT];
   if (d.toggle) { const f = JSON.parse(d.toggle), i = fol.findIndex(x => x.k === f.k && x.lg === f.lg && x.id === f.id && x.name === (f.k === 'person' ? f.name : x.name)); i < 0 ? fol.unshift(f) : fol.splice(i, 1); }
-  store.set('following', fol); keep(); draw(true);
+  store.set('following', fol); keep(); draw(true); sync();
 });
 view.addEventListener('change', e => { const t = e.target;
   if (t.id === 'conf') { ui.conf[ui.stand] = t.value; keep(); draw(true); }
-  if (t.dataset.alert) { alerts[t.dataset.alert] = t.checked; store.set('alerts', alerts); last = ''; } });
+  if (t.dataset.alert) { alerts[t.dataset.alert] = t.checked; store.set('alerts', alerts); last = ''; sync(); } });
 let ft;
 view.addEventListener('input', e => { if (e.target.id !== 'find') return; clearTimeout(ft);
   ft = setTimeout(async () => { const q = e.target.value.trim().toLowerCase(), out = $('#found'); if (q.length < 2) return void (out.innerHTML = '');
@@ -222,24 +223,49 @@ view.addEventListener('input', e => { if (e.target.id !== 'find') return; clearT
     out.innerHTML = [...ls, ...ts, ...pp].map(([f, n, s]) => `<div class="fol"><span class="nm">${esc(n)} <span class="mut sm">${esc(s)}</span></span><div class="chips" style="margin:0;padding:4px 0"><button style="width:auto;color:inherit;font-size:16px" data-toggle="${esc(JSON.stringify(f))}">${has(f) ? 'Unfollow' : 'Follow'}</button></div></div>`).join('');
   }, 250); });
 
+/* ---------- lock screen alerts ---------- */
+const push = { on: false, note: '' }, standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && window.top === window;
+const mySub = async () => canPush ? (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription() ?? null : null;
+async function post(what, body) { const r = await fetch('/push/' + what, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'The alert server did not answer'); return j; }
+const signUp = s => post('subscribe', { ...s.toJSON(), teams: myTeams().map(t => t.lg + ':' + t.id), alerts });
+let st; // tell the server when teams or switches change
+function sync() { clearTimeout(st); if (push.on) st = setTimeout(async () => { try { const s = await mySub(); if (s) await signUp(s); } catch { push.note = 'Your last change has not reached the alert server. It will retry when you reopen the app.'; draw(true); } }, 800); }
+async function pushBox() {
+  const say = t => `<p class="mut">${t}</p>`, note = push.note ? `<p class="err">${esc(push.note)}</p>` : '';
+  if (mode.saved) return say('Alerts work in the live app.');
+  if (!canPush || (/iPhone|iPad/.test(navigator.userAgent) && !standalone)) return say('To get alerts on your lock screen, add DemSports to your Home Screen, then open it from there and come back to this page. Until then, alerts pop up while the app is open.');
+  if (Notification.permission === 'denied') return say('Notifications are blocked. On iPhone, open Settings, then Notifications, then DemSports, and allow them.');
+  if (push.on) return say('On for this phone, even when the app is closed.') + note + '<div class="chips"><button data-push="test">Send a test</button><button data-push="off">Turn off</button></div>';
+  return say('Get these on your lock screen, even when the app is closed.') + note + '<div style="margin:12px 0"><button class="btn" data-push="on">Turn on lock screen alerts</button></div>';
+}
+async function pushAct(what, b) {
+  b.disabled = true; push.note = '';
+  try {
+    if (what === 'on') {
+      if (await Notification.requestPermission() !== 'granted') throw new Error('Notifications were not allowed.');
+      const reg = await navigator.serviceWorker.ready, { key } = await (await fetch('/push/key')).json();
+      const raw = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+      await signUp(await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw })); push.on = true;
+    } else { const s = await mySub(); if (what === 'test') await post('test', { endpoint: s?.endpoint });
+      else { push.on = false; if (s) { await s.unsubscribe(); await post('unsubscribe', { endpoint: s.endpoint }); } } }
+  } catch (e) { push.note = e.message; }
+  last = ''; draw(true);
+}
+mySub().then(s => { if (s && Notification.permission === 'granted') { push.on = true; sync(); if (route()[0] === 'following') draw(true); } }).catch(() => {});
+navigator.serviceWorker?.addEventListener('message', e => { if (/^#[a-z0-9-]+$/.test(e.data?.go || '')) location.hash = e.data.go; });
+
 /* ---------- alerts while open ---------- */
 const seen = new Map(); let seenNews;
 function toast(title, sub, href) { const a = document.createElement('a'); a.href = href; if (/^https/.test(href)) { a.target = '_blank'; a.rel = 'noopener'; } a.textContent = title; const s = document.createElement('small'); s.textContent = sub; a.append(s); $('#toasts').append(a); setTimeout(() => a.remove(), 9000); a.onclick = () => a.remove(); }
-export function check(o, g) { // what changed between two looks at one game
-  const s = LEAGUES[g.lg].s, P = { bk: g.lg === 'ncaam' ? 2 : 4, fb: 4, hk: 3 }[s], gap = Math.abs(g.home.score - g.away.score);
-  const close = x => P && x.state === 'in' && x.period >= P && x.clock != null && x.clock <= 300 && Math.abs(x.home.score - x.away.score) <= { bk: 5, fb: 8, hk: 1 }[s];
-  if (o.state !== 'post' && g.state === 'post') return ['final', 'Final'];
-  if (o.state === 'pre' && g.state === 'in') return ['start', 'Game started'];
-  if (g.state === 'in' && !close(o) && close(g)) return ['close', gap ? `Close game, ${gap}-point margin`.replace('point', s === 'hk' ? 'goal' : 'point') : 'Close game, tied'];
-  if (g.state === 'in' && g.period > o.period && o.period) return ['period', 'End of ' + (s === 'bb' ? 'inning ' : s === 'hk' || P === 2 ? 'period ' : 'quarter ') + o.period];
-}
 async function watch() {
-  if (mode.saved || document.hidden) return;
+  if (mode.saved || document.hidden || push.on) return; // the server sends them once lock screen alerts are on
   const lgs = [...new Set(myTeams().map(t => t.lg))];
   const gs = uniq((await many(lgs.map(l => api('board', l, ymd(now())))).catch(() => [])).flat().filter(isMine));
-  for (const g of gs) { const k = g.lg + g.id, o = seen.get(k), c = o && check(o, g); seen.set(k, g);
-    if (c && alerts[c[0]]) toast(`${g.away.short} ${g.away.score}, ${g.home.short} ${g.home.score}`, c[1], `#game-${g.lg}-${g.id}`); }
-  const ns = (await many(lgs.map(l => api('news', l))).catch(() => [])).flat().filter(aboutMine);
+  for (const g of gs) { const k = g.lg + g.id, { rec, out } = changes(seen.get(k), g); seen.set(k, rec);
+    for (const a of out) if (alerts[a.kind]) toast(title(g), a.text, `#game-${g.lg}-${g.id}`); }
+  const ns = (await many(lgs.map(l => api('news', l))).catch(() => [])).flat().filter(a => newsworthy(a) && aboutMine(a));
   if (seenNews && alerts.news) ns.filter(a => !seenNews.has(a.id)).slice(0, 2).forEach(a => toast(a.head, 'Team news', a.url || '#news'));
   if (ns.length) seenNews = new Set([...(seenNews || []), ...ns.map(a => a.id)]);
 }

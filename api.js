@@ -21,7 +21,7 @@ export const NEWS_ONLY = {
 };
 
 async function get(path) {
-  const r = await fetch(HOST + path, { signal: AbortSignal.timeout(12000) });
+  const r = await fetch(HOST + path, { signal: AbortSignal.timeout(12000), ...(HOST[0] === '/' ? {} : { headers: { 'user-agent': 'DemSports personal scores app' } }) });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'This copy of DemSports has no score server. Use your Cloudflare link.');
   return r.json();
 }
@@ -59,7 +59,7 @@ function event(e, lg) {
 function article(a, lg) {
   const cats = a.categories || [], url = a.links?.web?.href || a.links?.mobile?.href || '';
   return {
-    id: String(a.id || a.dataSourceIdentifier || url || a.headline), lg, head: a.headline || '', desc: (a.description || '').replace(/^\s*[—–-]+\s*/, ''), by: a.byline || '',
+    id: String(a.id || a.dataSourceIdentifier || url || a.headline), lg, type: a.type || '', head: a.headline || '', desc: (a.description || '').replace(/^\s*[—–-]+\s*/, ''), by: a.byline || '',
     at: a.published || a.lastModified || '', img: a.images?.find(i => i.url)?.url || '', url: /^https:\/\//.test(url) ? url : '',
     teams: cats.filter(c => c.type === 'team' && c.teamId).map(c => String(c.teamId)),
   };
