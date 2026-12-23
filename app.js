@@ -74,7 +74,7 @@ const pages = {
     const next = uniq(teams.map(t => t.games.filter(g => g.state === 'pre' && new Date(g.date) > now()).sort((a, b) => new Date(a.date) - new Date(b.date))[0] || t.next)
       .filter(g => ahead(g) && !has.has(g.lg + g.id))).sort((a, b) => new Date(a.date) - new Date(b.date));
     const h1 = now().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
-    return `<div class="brand"><img src="demsports-180.png" alt="">DemSports</div><h1>${h1}</h1>${today.length ? `<div class="cards">${today.map(g => card(g)).join('')}</div>` : '<p class="none">None of your teams play today.</p>'}
+    return `<div class="brand"><img src="logo-512.png" alt="">DemSports</div><h1>${h1}</h1>${today.length ? `<div class="cards">${today.map(g => card(g)).join('')}</div>` : '<p class="none">None of your teams play today.</p>'}
       ${next.length ? `<h2>Coming up</h2><div class="rows">${next.map(g => `<div>${row(g).replace(/<div class="w">[^]*$/, `<div class="w">${esc(dayName(g.date))}<div class="mut">${g.off ? esc(g.detail) : g.tbd ? 'TBD' : time(g.date)}</div></div></a>`)}</div>`).join('')}</div>` : ''}
       <h2>Top news</h2><div class="news">${news.slice(0, 12).map(art).join('') || '<p class="none">News did not load. It will retry shortly.</p>'}</div>
       <div class="chips"><a href="#news">All news</a></div>`;
