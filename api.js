@@ -53,17 +53,38 @@ function side(c) {
   };
 }
 const placeOf = v => [v?.fullName, v?.address?.city].filter(Boolean).join(', ');
+// The feed leaves out many teams' own channels. These fill the gap, from the league's and the stations' 2026-27 listings.
+const LOCAL = {
+  nba: { ATL: ['WANF', 'Peachtree SN'], BOS: ['NBC Sports Boston'], CHA: ['DAZN CHA'], CHI: ['CHSN'], CLE: ['DAZN CLE'], DEN: ['Altitude Sports'], DET: ['WMYD', 'DAZN DET'], GS: ['NBC Sports BA'],
+    HOU: ['Space City Home Network'], IND: ['DAZN IND'], MEM: ['DAZN MEM'], MIA: ['WPLG Local 10'], MIN: ['DAZN MIN'], NY: ['MSG', 'DAZN (MSG)'], ORL: ['MagicTV 27'], PHI: ['NBC Sports Phil'],
+    SAC: ['NBC Sports CA'], SA: ['DAZN SAS'], TOR: ['TSN or Sportsnet'], WSH: ['MNMT'] },
+  nhl: { BOS: ['NESN'], PIT: ['SN-PIT'], WSH: ['MNMT'] },
+};
+// Every channel, by who shows it: { all, home, away, pass }
+export function channels(list, lg, date, home, away) {
+  const ch = { all: [], home: [], away: [], pass: [] };
+  for (const b of list || []) {
+    if (/radio/i.test(b.type?.shortName || '')) continue;
+    const m = String(b.market?.type || b.market || '').toLowerCase();
+    for (const n of b.names || [b.media?.shortName]) { if (!n || n === 'ERADM') continue;
+      const k = /league pass/i.test(n) ? 'pass' : m === 'home' || m === 'away' ? m : 'all'; if (!ch[k].includes(n)) ch[k].push(n); }
+  }
+  // Regular season only, and only when no national channel could be keeping the local one off the air
+  const d = String(date).slice(0, 10);
+  if (d >= '2026-10-20' && d <= '2027-04-13' && ch.all.every(n => n === 'NBA TV' || (lg === 'nhl' && n === 'ESPN+'))) for (const [k, t] of [['home', home], ['away', away]]) if (!ch[k].length) ch[k] = LOCAL[lg]?.[t.ab] || [];
+  return ch;
+}
 function event(e, lg) {
   const c = e.competitions?.[0]; if (!c || !(c.competitors?.length === 2)) return null;
   const st = c.status || e.status || {}, ty = st.type || {};
   const home = c.competitors.find(x => x.homeAway === 'home') || c.competitors[0];
   const away = c.competitors.find(x => x !== home);
-  const tv = [...new Set((c.broadcasts || []).flatMap(b => b.names || [b.media?.shortName]).filter(Boolean))];
+  const A = side(away), H = side(home), ch = channels(c.broadcasts, lg, e.date || c.date, H, A);
   return {
     id: String(e.id), lg, date: e.date || c.date, state: ty.state || 'pre', detail: ty.shortDetail || ty.detail || '', tbd: c.timeValid === false,
     off: /postponed|canceled|cancelled/i.test(ty.name || ''), period: st.period || 0, clock: st.clock ?? null,
     // Away team first, home team second, everywhere in the app: Knicks v Celtics is in Boston
-    away: side(away), home: side(home), place: placeOf(c.venue), tv: tv.slice(0, 3).join(', '),
+    away: A, home: H, place: placeOf(c.venue), ch, tv: [...new Set([...ch.all, ...ch.home, ...ch.away, ...ch.pass])].join(', '),
     note: c.notes?.[0]?.headline || '', sit: c.situation?.downDistanceText || c.situation?.lastPlay?.text || '',
   };
 }

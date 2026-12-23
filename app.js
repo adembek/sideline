@@ -48,12 +48,16 @@ const when = g => g.off ? esc(g.detail) : g.state === 'in' ? `<span class="live"
 const lost = (g, s) => g.state === 'post' && !s.win && (g.home.win || g.away.win) ? ' lost' : '';
 const rank = s => s.rank ? `<span class="rk">${s.rank}</span>` : '';
 const place = g => g.place ? `<div class="place">${esc(g.place)}</div>` : '';
+const tvLine = g => g.tv && !g.off ? `<div class="place tv">${esc(g.tv)}</div>` : '';
+// Every channel on the game page, sorted by who shows it
+const channelList = g => { const c = g.ch, l = c ? [['National', c.all], [g.away.short, c.away], [g.home.short, c.home], ['Out of town', c.pass]] : [['Channels', g.tv ? [g.tv] : []]], on = l.filter(x => x[1].length);
+  return g.state === 'post' || g.off || !on.length ? '' : `<h2 id="tv">Where to watch</h2>${on.map(([k, v]) => `<div class="ch"><span>${esc(k)}</span><b>${esc(v.join(', '))}</b></div>`).join('')}`; };
 const card = (g, tag = 'a') => `<${tag} class="card" ${tag === 'a' ? `href="#game-${g.lg}-${g.id}"` : ''}>${[['', g.away], [' h', g.home]].map(([c, s]) =>
   `<div class="half${c}${lost(g, s)}" style="--c:${col(s.color)}">${logo(s)}<b>${g.state === 'pre' ? '' : esc(s.score)}</b><span class="nm">${s.rank ? s.rank + ' ' : ''}${esc(s.short)}</span><span class="rc">${esc(s.rec) || '&nbsp;'}</span></div>`).join('')}
-  <div class="foot"><span>${when(g)}</span><span>${esc(g.state === 'in' && g.sit && g.lg === 'nfl' ? g.sit : g.tv || LEAGUES[g.lg].n)}</span></div>${place(g)}</${tag}>`;
+  <div class="foot"><span>${when(g)}</span><span>${esc(g.state === 'in' && g.sit && g.lg === 'nfl' ? g.sit : LEAGUES[g.lg].n)}</span></div>${tag === 'a' || g.state === 'post' ? tvLine(g) : ''}${place(g)}</${tag}>`;
 const row = (g, w) => `<a class="row" href="#game-${g.lg}-${g.id}"><div>${[g.away, g.home].map(s =>
   `<div class="t${lost(g, s)}">${logo(s)}<span class="nm">${rank(s)}${esc(s.short)}</span><b>${g.state === 'pre' ? '' : esc(s.score)}</b></div>`).join('')}</div>
-  <div class="w">${w ?? (g.state === 'pre' && !g.off ? (g.tbd ? 'TBD' : time(g.date)) + `<div class="mut">${esc(g.tv.split(',')[0])}</div>` : when(g))}</div>${place(g)}</a>`;
+  <div class="w">${w ?? (g.state === 'pre' && !g.off ? (g.tbd ? 'TBD' : time(g.date)) : when(g))}</div>${g.state === 'post' ? '' : tvLine(g)}${place(g)}</a>`;
 const art = a => { const n = (LEAGUES[a.lg] || NEWS_ONLY[a.lg]).n, img = a.img && !mode.saved;
   return `<a class="art${img ? '' : ' noimg'}" ${a.url ? `href="${esc(a.url)}" target="_blank" rel="noopener"` : ''}><div><b>${esc(a.head)}</b><p class="d">${esc(a.desc)}</p><p class="m">${esc([n, ago(a.at), a.by].filter(Boolean).join(' · '))}</p></div>${img ? `<img src="${esc(a.img)}" alt="" loading="lazy">` : ''}</a>`; };
 const chips = (list, on, act) => `<div class="chips">${list.map(([k, n]) => `<button data-${act}="${k}" aria-pressed="${k === on}">${esc(n)}</button>`).join('')}</div>`;
@@ -161,7 +165,7 @@ const pages = {
     const cast = gamecast(d, { esc, col }), jump = [[cast, 'gamecast', 'Gamecast'], [1, 'injuries', 'Injuries'], [1, 'odds', 'Odds'], [stats, 'stats', 'Stats'], [box, 'box', 'Box score']].filter(x => x[0]);
     const news = d.news.length ? `<h2>News</h2><div class="news">${d.news.map(art).join('')}</div>` : '';
     return `<button class="back" data-back>‹ Back</button><div class="top">${card(g, 'div')}</div>
-      ${g.note ? `<p class="sm mut" style="margin:10px 0">${esc(g.note)}</p>` : ''}${cast ? `<div class="chips" style="margin-top:10px">${jump.map(j => `<button data-jump="${j[1]}">${j[2]}</button>`).join('')}</div>` : ''}${line}${cast}${inj}${odds}${lead}${stats}${box}${plays}${news}
+      ${g.note ? `<p class="sm mut" style="margin:10px 0">${esc(g.note)}</p>` : ''}${cast ? `<div class="chips" style="margin-top:10px">${jump.map(j => `<button data-jump="${j[1]}">${j[2]}</button>`).join('')}</div>` : ''}${line}${channelList(g)}${cast}${inj}${odds}${lead}${stats}${box}${plays}${news}
       <div class="chips" style="margin-top:20px">${sides.map(s => `<a href="#team-${lg}-${s.id}">${esc(s.short)}</a>`).join('')}</div>`;
   },
   async team(lg, id) {
@@ -170,7 +174,7 @@ const pages = {
     const gs = uniq([...t.games, ...(t.next ? [t.next] : [])]).sort((a, b) => new Date(a.date) - new Date(b.date));
     const done = gs.filter(g => g.state === 'post' && !g.off && now() - new Date(g.date) < 300 * 864e5).slice(-5).reverse(), next = gs.filter(g => g.state !== 'post' || g.off && new Date(g.date) > now()).slice(0, 6), on = mine(lg, id);
     const li = (h, l) => l.length ? `<h2>${h}</h2><div class="rows">${l.map(g => { const home = g.home.id === id, o = home ? g.away : g.home, me = home ? g.home : g.away;
-      return `<a class="row" href="#game-${lg}-${g.id}"><div class="t">${logo(o)}<span class="nm">${home ? 'vs' : 'at'} ${esc(o.short)}</span></div><div class="w">${g.off ? esc(g.detail) : g.state === 'post' ? `${me.win ? 'W' : o.win ? 'L' : 'T'} ${esc(me.score)}-${esc(o.score)}` : g.state === 'in' ? when(g) : g.tbd ? 'TBD' : time(g.date)}<div class="mut">${esc(dayName(g.date))}</div></div>${place(g)}</a>`; }).join('')}</div>` : '';
+      return `<a class="row" href="#game-${lg}-${g.id}"><div class="t">${logo(o)}<span class="nm">${home ? 'vs' : 'at'} ${esc(o.short)}</span></div><div class="w">${g.off ? esc(g.detail) : g.state === 'post' ? `${me.win ? 'W' : o.win ? 'L' : 'T'} ${esc(me.score)}-${esc(o.score)}` : g.state === 'in' ? when(g) : g.tbd ? 'TBD' : time(g.date)}<div class="mut">${esc(dayName(g.date))}</div></div>${g.state === 'post' ? '' : tvLine(g)}${place(g)}</a>`; }).join('')}</div>` : '';
     const mineNews = news.filter(a => a.teams.includes(id)).slice(0, 8), il = inj?.[id] || [];
     return `<button class="back" data-back>‹ Back</button><div class="top"><div class="half" style="--c:${col(t.color)};border-radius:0">${logo(t)}<div><h1 style="margin:0">${esc(t.name)}</h1><p>${esc([t.rec, t.stand].filter(Boolean).join(' · '))}</p></div></div></div>
       <div class="chips" style="margin-top:12px"><button data-toggle='${esc(JSON.stringify(T(lg, id, t.name, t.ab, t.color, t.logo)))}' aria-pressed="${on}">${on ? 'Following' : 'Follow'}</button>${LEAGUES[lg].nostand ? '' : `<button data-gostand="${lg}">${LEAGUES[lg].n} standings</button>`}</div>

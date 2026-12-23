@@ -79,7 +79,7 @@ export class Watcher extends DurableObject {
       const teams = [g.away, g.home].map(s => g.lg + ':' + s.id); if (!teams.some(t => wanted.has(t))) continue;
       const key = g.lg + '-' + g.id, { rec, out } = changes(was[key], g); now[key] = { ...rec, who: [g.away.id, g.home.id] };
       if (g.state === 'in') live++; if (g.state === 'pre' && !g.off) soonest = Math.min(soonest, new Date(g.date) - Date.now());
-      for (const a of out) tell(teams, a.kind, { title: a.kind === 'start' ? title({ ...g, state: 'pre' }) : title(g), body: [a.text, a.kind === 'start' && g.tv ? 'on ' + g.tv.split(',')[0] : ''].filter(Boolean).join(' ') + (a.kind === 'start' && g.place ? '\n' + g.place : ''), url: './#game-' + key, tag: key + '-' + a.kind });
+      for (const a of out) tell(teams, a.kind, { title: a.kind === 'start' ? title({ ...g, state: 'pre' }) : title(g), body: [a.text, a.kind === 'start' && g.tv ? 'on ' + (g.ch && !g.ch.all.length ? [g.ch.away[0], g.ch.home[0]].filter(Boolean).join(' or ') || g.tv.split(',')[0] : g.tv.split(',')[0]) : ''].filter(Boolean).join(' ') + (a.kind === 'start' && g.place ? '\n' + g.place : ''), url: './#game-' + key, tag: key + '-' + a.kind });
     }
     for (const k in was) if (!now[k] && Date.now() - new Date(was[k].at) < 2 * 864e5) now[k] = was[k];
 
