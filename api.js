@@ -22,7 +22,7 @@ export const NEWS_ONLY = {
 
 async function get(path) {
   const r = await fetch(HOST + path, { signal: AbortSignal.timeout(12000) });
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'This copy of Sideline has no score server. Use your Cloudflare link.');
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'This copy of DemSports has no score server. Use your Cloudflare link.');
   return r.json();
 }
 const site = lg => '/apis/site/v2/sports/' + (LEAGUES[lg] || NEWS_ONLY[lg]).p;

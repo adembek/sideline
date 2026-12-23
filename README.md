@@ -1,4 +1,4 @@
-# Sideline
+# DemSports
 
 A personal sports app: scores, standings, injuries, odds and news in one place.
 

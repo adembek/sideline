@@ -74,7 +74,7 @@ const pages = {
     const next = uniq(teams.map(t => t.games.filter(g => g.state === 'pre' && new Date(g.date) > now()).sort((a, b) => new Date(a.date) - new Date(b.date))[0] || t.next)
       .filter(g => ahead(g) && !has.has(g.lg + g.id))).sort((a, b) => new Date(a.date) - new Date(b.date));
     const h1 = now().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
-    return `<h1>${h1}</h1>${today.length ? `<div class="cards">${today.map(g => card(g)).join('')}</div>` : '<p class="none">None of your teams play today.</p>'}
+    return `<div class="brand"><img src="demsports-180.png" alt="">DemSports</div><h1>${h1}</h1>${today.length ? `<div class="cards">${today.map(g => card(g)).join('')}</div>` : '<p class="none">None of your teams play today.</p>'}
       ${next.length ? `<h2>Coming up</h2><div class="rows">${next.map(g => `<div>${row(g).replace(/<div class="w">[^]*$/, `<div class="w">${esc(dayName(g.date))}<div class="mut">${g.off ? esc(g.detail) : g.tbd ? 'TBD' : time(g.date)}</div></div></a>`)}</div>`).join('')}</div>` : ''}
       <h2>Top news</h2><div class="news">${news.slice(0, 12).map(art).join('') || '<p class="none">News did not load. It will retry shortly.</p>'}</div>
       <div class="chips"><a href="#news">All news</a></div>`;
@@ -169,7 +169,7 @@ const pages = {
     return `<h1>Following</h1><label class="sm mut" for="find">Add a team, league or reporter</label><input type="search" id="find" placeholder="Try Dodgers or Premier League" autocomplete="off"><div id="found"></div>
       ${fol.map((f, i) => `<div class="fol">${f.k === 'team' ? logo(f) : ''}${f.k === 'team' ? `<a href="#team-${f.lg}-${f.id}">${esc(nm(f))} <span class="mut sm">${LEAGUES[f.lg].n}</span></a>` : `<span class="nm">${esc(nm(f))} <span class="mut sm">${f.k === 'league' ? 'League' : 'Reporter'}</span></span>`}
         <button data-up="${i}" aria-label="Move ${esc(nm(f))} up"${i ? '' : ' disabled'}>↑</button><button data-del="${i}" aria-label="Unfollow ${esc(nm(f))}">×</button></div>`).join('')}
-      <h2>Alerts</h2><p class="mut">These pop up while Sideline is open.</p>${sw('start', 'Game start')}${sw('period', 'End of quarter or period')}${sw('close', 'Close game')}${sw('final', 'Final score')}${sw('news', 'Team news')}
+      <h2>Alerts</h2><p class="mut">These pop up while DemSports is open.</p>${sw('start', 'Game start')}${sw('period', 'End of quarter or period')}${sw('close', 'Close game')}${sw('final', 'Final score')}${sw('news', 'Team news')}
       <div class="chips" style="margin-top:20px"><button data-reset>Restore my original list</button></div>`;
   },
 };
