@@ -1,0 +1,250 @@
+import { LEAGUES, NEWS_ONLY, api, mode } from './api.js';
+const $ = s => document.querySelector(s), view = $('#view');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+
+/* ---------- saved choices ---------- */
+const T = (lg, id, name, ab, color, logo) => ({ k: 'team', lg, id, name, ab, color, logo: logo || 'https://a.espncdn.com/i/teamlogos/' +
+  (LEAGUES[lg].college ? `ncaa/500/${id}` : lg === 'intl' ? `countries/500/${ab.toLowerCase()}` : `${lg}/500/${ab.toLowerCase()}`) + '.png' });
+const L = lg => ({ k: 'league', lg }), P = name => ({ k: 'person', name });
+const DEFAULT = [L('ncaam'), T('nba', '13', 'Los Angeles Lakers', 'LAL', '552583'), T('nba', '2', 'Boston Celtics', 'BOS', '008348'),
+  T('nfl', '24', 'Los Angeles Chargers', 'LAC', '0080c6'), T('ncaaf', '26', 'UCLA Bruins', 'UCLA', '2774ae'), T('ncaaf', '30', 'USC Trojans', 'USC', '9e2237'),
+  L('mlb'), T('nfl', '25', 'San Francisco 49ers', 'SF', 'aa0000'), T('nhl', '8', 'Los Angeles Kings', 'LA', '3b4046'),
+  L('nfl'), L('nba'), L('ncaaf'), L('nhl'), T('intl', '4375', "Iraq (men's)", 'IRQ', '1c5a36'),
+  P('Adam Schefter'), P('Shams Charania'), T('nba', '18', 'New York Knicks', 'NY', '1d428a'), P('Heather Dinich')];
+const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('sideline.' + k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('sideline.' + k, JSON.stringify(v)); } catch {} } };
+let fol = store.get('following', DEFAULT);
+let alerts = store.get('alerts', { start: true, period: true, close: true, final: true, news: true });
+const ui = { scores: 'mine', day: 0, stand: 'nba', standView: {}, conf: {}, news: 'all', box: 0, ...store.get('ui', {}), day: 0 };
+const keep = () => store.set('ui', ui);
+const myTeams = () => fol.filter(f => f.k === 'team'), mine = (lg, id) => fol.some(f => f.k === 'team' && f.lg === lg && f.id === id);
+const isMine = g => mine(g.lg, g.away.id) || mine(g.lg, g.home.id);
+const myLeagues = () => { const m = fol.filter(f => f.k === 'league').map(f => f.lg), base = ['nba', 'nfl', 'nhl', 'ncaaf', 'ncaam', 'mlb'].filter(l => m.includes(l)); return [...base, ...m.filter(l => !base.includes(l))]; };
+
+/* ---------- helpers ---------- */
+const now = () => mode.saved ? new Date(mode.saved.at) : new Date();
+const addDay = n => { const d = now(); d.setDate(d.getDate() + n); return d; };
+const ymd = d => d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+const time = d => new Date(d).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const dayName = d => { const x = new Date(d), n = Math.round((new Date(x).setHours(0, 0, 0, 0) - now().setHours(0, 0, 0, 0)) / 864e5);
+  return n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : n === -1 ? 'Yesterday' : x.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }); };
+const ago = d => { const m = Math.max(0, (now() - new Date(d)) / 6e4); return !d || isNaN(m) ? '' : m < 60 ? Math.round(m) + 'm ago' : m < 1440 ? Math.round(m / 60) + 'h ago' : dayName(d); };
+// Keep white text readable on any team colour
+function col(h) { h = /^[0-9a-f]{6}$/i.test(h || '') ? h : '4a4f57'; let c = [0, 2, 4].map(i => parseInt(h.substr(i, 2), 16));
+  const lum = c => { const [r, g, b] = c.map(v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b; };
+  while (lum(c) > .17) c = c.map(v => v * .92); if (lum(c) < .012) c = [58, 63, 70]; return `rgb(${c.map(Math.round)})`; }
+// ESPN's resizer gives a small image instead of the full-size one
+const small = (u, dark) => { const m = (u || '').match(/^https:\/\/a\.espncdn\.com(\/i\/teamlogos\/.+)$/); return m ? `https://a.espncdn.com/combiner/i?img=${dark ? m[1].replace('/500/', '/500-dark/') : m[1]}&w=120&h=120` : /^https:/.test(u || '') ? u : ''; };
+const logo = t => { const src = mode.saved ? mode.saved.logos[t.logo] || '' : small(t.logo, true);
+  return `<span class="lg" style="--c:${col(t.color)}">${esc((t.ab || '').slice(0, 4))}${src ? `<img src="${esc(src)}" alt="" loading="lazy" data-alt="${esc(mode.saved ? src : small(t.logo))}">` : ''}</span>`; };
+document.addEventListener('error', e => { const i = e.target; if (i.tagName !== 'IMG') return;
+  if (i.dataset.alt && i.src !== i.dataset.alt) i.src = i.dataset.alt; else i.remove(); }, true);
+document.addEventListener('load', e => e.target.tagName === 'IMG' && e.target.parentNode?.classList.contains('lg') && e.target.parentNode.classList.add('ok'), true);
+const when = g => g.off ? esc(g.detail) : g.state === 'in' ? `<span class="live">${esc(g.detail)}</span>` : g.state === 'post' ? esc(g.detail || 'Final')
+  : esc(dayName(g.date) + (g.tbd ? ', time TBD' : ', ' + time(g.date)));
+const lost = (g, s) => g.state === 'post' && !s.win && (g.home.win || g.away.win) ? ' lost' : '';
+const rank = s => s.rank ? `<span class="rk">${s.rank}</span>` : '';
+const card = (g, tag = 'a') => `<${tag} class="card" ${tag === 'a' ? `href="#game-${g.lg}-${g.id}"` : ''}>${[['', g.away], [' h', g.home]].map(([c, s]) =>
+  `<div class="half${c}${lost(g, s)}" style="--c:${col(s.color)}">${logo(s)}<b>${g.state === 'pre' ? '' : esc(s.score)}</b><span class="nm">${s.rank ? s.rank + ' ' : ''}${esc(s.short)}</span><span class="rc">${esc(s.rec) || '&nbsp;'}</span></div>`).join('')}
+  <div class="foot"><span>${when(g)}</span><span>${esc(g.state === 'in' && g.sit && g.lg === 'nfl' ? g.sit : g.tv || LEAGUES[g.lg].n)}</span></div></${tag}>`;
+const row = g => `<a class="row" href="#game-${g.lg}-${g.id}"><div>${[g.away, g.home].map(s =>
+  `<div class="t${lost(g, s)}">${logo(s)}<span class="nm">${rank(s)}${esc(s.short)}</span><b>${g.state === 'pre' ? '' : esc(s.score)}</b></div>`).join('')}</div>
+  <div class="w">${g.state === 'pre' && !g.off ? (g.tbd ? 'TBD' : time(g.date)) + `<div class="mut">${esc(g.tv.split(',')[0])}</div>` : when(g)}</div></a>`;
+const art = a => { const n = (LEAGUES[a.lg] || NEWS_ONLY[a.lg]).n, img = a.img && !mode.saved;
+  return `<a class="art${img ? '' : ' noimg'}" ${a.url ? `href="${esc(a.url)}" target="_blank" rel="noopener"` : ''}><div><b>${esc(a.head)}</b><p class="d">${esc(a.desc)}</p><p class="m">${esc([n, ago(a.at), a.by].filter(Boolean).join(' · '))}</p></div>${img ? `<img src="${esc(a.img)}" alt="" loading="lazy">` : ''}</a>`; };
+const chips = (list, on, act) => `<div class="chips">${list.map(([k, n]) => `<button data-${act}="${k}" aria-pressed="${k === on}">${esc(n)}</button>`).join('')}</div>`;
+const order = { in: 0, pre: 1, post: 2 }, byState = (a, b) => order[a.state] - order[b.state] || new Date(a.date) - new Date(b.date);
+const uniq = l => [...new Map(l.map(x => [x.lg + x.id, x])).values()];
+async function many(jobs) { const r = await Promise.allSettled(jobs), ok = r.filter(x => x.status === 'fulfilled').map(x => x.value);
+  if (jobs.length && !ok.length) throw r[0].reason; return ok; }
+async function allNews(keys) { const seen = new Set(); return (await many(keys.map(k => api('news', k)))).flat().sort((a, b) => new Date(b.at) - new Date(a.at)).filter(a => !seen.has(a.id) && seen.add(a.id)); }
+const EVERY = ['nba', 'nfl', 'nhl', 'ncaaf', 'ncaam', 'mlb', 'epl', 'wnba', ...Object.keys(NEWS_ONLY)];
+const aboutMine = a => a.teams.some(t => mine(a.lg, t));
+
+/* ---------- pages ---------- */
+const pages = {
+  async home() {
+    const lgs = [...new Set(myTeams().map(t => t.lg))];
+    const [boards, teams, feeds] = await Promise.all([
+      many(lgs.map(l => api('board', l, ymd(now())))), many(myTeams().map(t => api('team', t.lg, t.id))).catch(() => []), many(EVERY.map(l => api('news', l))).catch(() => [])]);
+    // Lead with your teams plus each league's own top stories, so small-game recaps don't take over
+    const seenA = new Set(), news = feeds.flatMap(f => f.filter((a, i) => i < 2 || aboutMine(a))).sort((a, b) => new Date(b.at) - new Date(a.at)).filter(a => !seenA.has(a.id) && seenA.add(a.id));
+    const today = uniq(boards.flat().filter(isMine)).sort(byState), has = new Set(today.map(g => g.lg + g.id));
+    const ahead = g => g && new Date(g.date) > now() && (g.state === 'pre' || g.off); // postponed games stay listed, marked as such
+    const next = uniq(teams.map(t => t.games.filter(g => g.state === 'pre' && new Date(g.date) > now()).sort((a, b) => new Date(a.date) - new Date(b.date))[0] || t.next)
+      .filter(g => ahead(g) && !has.has(g.lg + g.id))).sort((a, b) => new Date(a.date) - new Date(b.date));
+    const h1 = now().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+    return `<h1>${h1}</h1>${today.length ? `<div class="cards">${today.map(g => card(g)).join('')}</div>` : '<p class="none">None of your teams play today.</p>'}
+      ${next.length ? `<h2>Coming up</h2><div class="rows">${next.map(g => `<div>${row(g).replace(/<div class="w">[^]*$/, `<div class="w">${esc(dayName(g.date))}<div class="mut">${g.off ? esc(g.detail) : g.tbd ? 'TBD' : time(g.date)}</div></div></a>`)}</div>`).join('')}</div>` : ''}
+      <h2>Top news</h2><div class="news">${news.slice(0, 12).map(art).join('') || '<p class="none">News did not load. It will retry shortly.</p>'}</div>
+      <div class="chips"><a href="#news">All news</a></div>`;
+  },
+  async scores() {
+    const week = ui.scores === 'nfl' && !ui.day; // the NFL is followed by week, so open on the whole week
+    const lgs = ui.scores === 'mine' ? myLeagues() : [ui.scores], day = week ? 'week' : ymd(addDay(ui.day));
+    const extra = ui.scores === 'mine' ? [...new Set(myTeams().map(t => t.lg))].filter(l => !lgs.includes(l)) : [];
+    const all = await many([...lgs, ...extra].map(l => api('board', l, day).then(g => [l, extra.includes(l) ? g.filter(isMine) : g])));
+    if (week) { const by = {}; for (const g of all[0]?.[1] || []) (by[dayName(g.date)] ??= []).push(g);
+      return `<h1>Scores</h1>${chips([['mine', 'My leagues'], ...Object.entries(LEAGUES).map(([k, l]) => [k, l.n])], ui.scores, 'scores')}
+      <div class="day"><button data-day="-1" aria-label="Yesterday">‹</button><b>This week</b><button data-day="1" aria-label="Tomorrow">›</button></div>
+      ${Object.entries(by).map(([d, g]) => `<h2>${esc(d)}</h2><div class="rows">${g.map(row).join('')}</div>`).join('') || '<p class="none">No NFL games this week.</p>'}`; }
+    const secs = all.filter(([, g]) => g.length).map(([l, g]) => {
+      // College days run to 100+ games, so the combined view shows yours and ranked ones first
+      let s = [...g].sort((a, b) => isMine(b) - isMine(a) || byState(a, b)), cut = 0;
+      if (ui.scores === 'mine' && LEAGUES[l].college) { const t = s.filter(x => isMine(x) || x.home.rank || x.away.rank); cut = s.length - t.length; s = t; }
+      return `<h2>${LEAGUES[l].n}</h2><div class="rows">${s.map(row).join('')}</div>${cut ? `<div class="chips" style="margin-top:8px"><button data-scores="${l}">${s.length ? cut + ' more' : 'All ' + cut} ${LEAGUES[l].n} games</button></div>` : ''}`; });
+    return `<h1>Scores</h1>${chips([['mine', 'My leagues'], ...Object.entries(LEAGUES).map(([k, l]) => [k, l.n])], ui.scores, 'scores')}
+      <div class="day"><button data-day="-1" aria-label="Day before">‹</button><b>${esc(dayName(addDay(ui.day)))}</b><button data-day="1" aria-label="Day after">›</button></div>
+      ${secs.join('') || '<p class="none">No games this day. Use the arrows to try another.</p>'}`;
+  },
+  async standings() {
+    const lg = ui.stand, L = LEAGUES[lg], v = ui.standView[lg] || (L.college ? 'top25' : 'conf');
+    const head = `<h1>Standings</h1>${chips(Object.entries(LEAGUES).filter(([, l]) => !l.nostand).map(([k, l]) => [k, l.n]), lg, 'stand')}
+      ${L.college ? chips([['top25', 'Top 25'], ['conf', 'Conferences']], v, 'sview') : L.s === 'sc' ? '' : chips([['conf', L.s === 'bb' ? 'League' : 'Conference'], ['div', 'Division']], v, 'sview')}`;
+    let { groups } = await api('standings', lg, v), pickC = '';
+    if (L.college && v === 'conf' && groups.length > 1) {
+      const c = groups.find(g => g.name === ui.conf[lg]) || groups.find(g => g.rows.some(r => mine(lg, r.id))) || groups.find(g => /big ten/i.test(g.name)) || groups[0];
+      pickC = `<label class="sm mut" for="conf">Conference</label><select id="conf">${groups.map(g => `<option${g === c ? ' selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`; groups = [c];
+    }
+    const C = v === 'top25' ? [['REC', 'Record'], ...(groups[0].rows.some(r => +r.st.PTS) ? [['PTS', 'Pts']] : [])] : L.college ? [['vsconf', 'Conf'], ['total', 'All']] : {
+      bk: [['wins', 'W'], ['losses', 'L'], ['winpercent', 'Pct'], ['gamesbehind', 'GB'], ['streak', 'Strk']],
+      fb: [['wins', 'W'], ['losses', 'L'], ['ties', 'T'], ['winpercent', 'Pct'], ['streak', 'Strk']],
+      hk: [['gamesplayed', 'GP'], ['wins', 'W'], ['losses', 'L'], ['otlosses', 'OTL'], ['points', 'Pts']],
+      bb: [['wins', 'W'], ['losses', 'L'], ['winpercent', 'Pct'], ['gamesbehind', 'GB'], ['streak', 'Strk']],
+      sc: [['gamesplayed', 'GP'], ['wins', 'W'], ['ties', 'D'], ['losses', 'L'], ['points', 'Pts']] }[L.s];
+    const num = (r, k) => parseFloat(r.st[k]) || 0;
+    const sort = rows => v === 'top25' ? rows : L.college ? [...rows].sort((a, b) => num(a, 'playoffseed') - num(b, 'playoffseed')) : [...rows].sort((a, b) => L.s === 'hk' || L.s === 'sc' ? num(b, 'points') - num(a, 'points') || num(b, 'wins') - num(a, 'wins')
+      : (num(a, 'playoffseed') && v === 'conf' ? num(a, 'playoffseed') - num(b, 'playoffseed') : num(b, 'winpercent') - num(a, 'winpercent')));
+    return head + pickC + groups.map(g => `<h2>${esc(g.name)}</h2><div class="scroll"><table class="stand"><thead><tr><th>Team</th>${C.map(c => `<th>${c[1]}</th>`).join('')}</tr></thead><tbody>
+      ${sort(g.rows).map((r, i) => `<tr class="${mine(lg, r.id) ? 'me' : ''}"><td><a class="tm" href="#team-${lg}-${r.id}"><i>${r.rank || i + 1}</i>${logo(r)}<span class="nm">${esc(r.name)}</span></a></td>${C.map(c => `<td>${esc(r.st[c[0]] ?? '-')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`).join('');
+  },
+  async news() {
+    const n = ui.news, folk = fol.filter(f => f.k === 'person').map(f => f.name);
+    let list = n in LEAGUES || n in NEWS_ONLY ? await api('news', n) : await allNews([...new Set([...EVERY, ...myTeams().map(t => t.lg)])]);
+    if (n === 'teams') list = list.filter(aboutMine);
+    if (n === 'people') list = list.filter(a => folk.some(f => (a.by + ' ' + a.head + ' ' + a.desc).toLowerCase().includes(f.toLowerCase())));
+    const empty = n === 'people' ? `No current stories by or mentioning ${folk.join(', ') || 'anyone you follow'}.` : 'No stories right now.';
+    return `<h1>News</h1>${chips([['all', 'Everything'], ['teams', 'My teams'], ['people', 'Reporters'], ...EVERY.map(k => [k, (LEAGUES[k] || NEWS_ONLY[k]).n])], n, 'news')}
+      <div class="news">${list.slice(0, 60).map(art).join('') || `<p class="none">${esc(empty)}</p>`}</div>`;
+  },
+  async game(lg, id) {
+    const d = await api('game', lg, id), g = d.g, sides = [g.away, g.home];
+    const sev = s => /out|reserve|suspen|doubt|\bir\b|60-day|15-day|10-day/i.test(s) ? 0 : 1;
+    const one = i => `<div class="inj"><b>${esc(i.name)}${i.pos ? ` <span class="mut sm">${esc(i.pos)}</span>` : ''}</b><span class="s ${sev(i.status) ? 'q' : 'out'}">${esc(i.status)}</span> <span class="sm mut">${esc(i.what)}</span></div>`;
+    const inj = `<h2 id="injuries">Injuries</h2>${d.known ? `<div class="two">${sides.map(s => { const l = [...(d.inj[s.id] || [])].sort((a, b) => sev(a.status) - sev(b.status) || new Date(b.at) - new Date(a.at));
+      return `<div><h3>${esc(s.short)}</h3>${l.slice(0, 6).map(one).join('') || '<p class="mut">None reported</p>'}${l.length > 6 ? `<details id="more-${s.id}"><summary>${l.length - 6} more</summary>${l.slice(6).map(one).join('')}</details>` : ''}</div>`; }).join('')}</div>`
+      : `<p class="mut">No injury report is available for this ${LEAGUES[lg].college ? 'college ' : ''}game.</p>`}`;
+    const o = d.odds, odds = `<h2>Odds</h2>${o ? `<div class="odds"><div><span class="sm mut">${['hk', 'bb', 'sc'].includes(LEAGUES[lg].s) ? 'Favorite' : 'Spread'}</span><b>${esc(o.spread || '-')}</b></div><div><span class="sm mut">Total</span><b>${esc(o.total || '-')}</b></div>
+      <div><span class="sm mut">Moneyline</span><b>${o.away || o.home ? `${esc(g.away.ab)} ${esc(o.away || '-')}<br>${esc(g.home.ab)} ${esc(o.home || '-')}` : '-'}</b></div></div>${o.by ? `<p class="sm mut" style="margin-top:6px">From ${esc(o.by)}</p>` : ''}` : '<p class="mut">No odds posted for this game.</p>'}`;
+    const n = Math.max(g.away.line.length, g.home.line.length);
+    const line = n ? `<div class="scroll"><table><thead><tr><th></th>${Array.from({ length: n }, (_, i) => `<th>${i + 1}</th>`).join('')}<th>T</th></tr></thead><tbody>${sides.map(s => `<tr><td><b>${esc(s.ab)}</b></td>${Array.from({ length: n }, (_, i) => `<td>${esc(s.line[i] ?? '')}</td>`).join('')}<td><b>${esc(s.score)}</b></td></tr>`).join('')}</tbody></table></div>` : '';
+    const cats = [...new Set(d.leaders.map(l => l.k))].slice(0, 5), lead = cats.length ? `<h2>${g.state === 'pre' ? 'Season leaders' : 'Leaders'}</h2>${cats.map(k => { const f = s => d.leaders.find(l => l.k === k && l.id === s.id);
+      return `<div class="vs"><b>${esc(f(g.away)?.n || '-')}<br><span class="sm mut">${esc(f(g.away)?.v)}</span></b><span>${esc(k)}</span><b style="text-align:right">${esc(f(g.home)?.n || '-')}<br><span class="sm mut">${esc(f(g.home)?.v)}</span></b></div>`; }).join('')}` : '';
+    const stats = d.stats.length ? `<h2>Team stats</h2><div class="vs"><b>${esc(g.away.ab)}</b><span></span><b>${esc(g.home.ab)}</b></div>${d.stats.map(s => `<div class="vs"><b>${esc(s.a)}</b><span>${esc(s.k)}</span><b>${esc(s.h)}</b></div>`).join('')}` : '';
+    const bx = d.box.find(b => b.id === sides[ui.box].id), box = d.box.some(b => b.groups.length) ? `<h2>Box score</h2>${chips(sides.map((s, i) => [String(i), s.short]), String(ui.box), 'box')}
+      ${(bx?.groups || []).map(t => `${t.name ? `<h3>${esc(t.name.replace(/^./, c => c.toUpperCase()))}</h3>` : ''}<div class="scroll"><table><thead><tr><th>Player</th>${t.labels.map(l => `<th>${esc(l)}</th>`).join('')}</tr></thead><tbody>${t.rows.map(r => `<tr><td><b>${esc(r.n)}</b></td>${r.st.map(x => `<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`).join('')}` : '';
+    const plays = d.plays.length ? `<h2>${d.playsTitle}</h2>${d.plays.map(p => `<div class="play"><span class="mut">${esc(p.c)}</span><span>${esc(p.t)}</span><b>${p.a != null ? esc(p.a) + '-' + esc(p.h) : ''}</b></div>`).join('')}` : '';
+    const news = d.news.length ? `<h2>News</h2><div class="news">${d.news.map(art).join('')}</div>` : '';
+    return `<button class="back" data-back>‹ Back</button><div class="top">${card(g, 'div')}</div>
+      <p class="sm mut" style="margin:10px 0">${esc([g.note, d.venue].filter(Boolean).join(' · '))}</p>${line}${inj}${odds}${lead}${stats}${box}${plays}${news}
+      <div class="chips" style="margin-top:20px">${sides.map(s => `<a href="#team-${lg}-${s.id}">${esc(s.short)}</a>`).join('')}</div>`;
+  },
+  async team(lg, id) {
+    const pro = ['nba', 'nfl', 'nhl', 'mlb', 'wnba'].includes(lg);
+    const [t, inj, news] = await Promise.all([api('team', lg, id), pro ? api('injuries', lg).catch(() => null) : null, api('news', lg).catch(() => [])]);
+    const gs = uniq([...t.games, ...(t.next ? [t.next] : [])]).sort((a, b) => new Date(a.date) - new Date(b.date));
+    const done = gs.filter(g => g.state === 'post' && now() - new Date(g.date) < 300 * 864e5).slice(-5).reverse(), next = gs.filter(g => g.state !== 'post').slice(0, 6), on = mine(lg, id);
+    const li = (h, l) => l.length ? `<h2>${h}</h2><div class="rows">${l.map(g => { const home = g.home.id === id, o = home ? g.away : g.home, me = home ? g.home : g.away;
+      return `<a class="row" href="#game-${lg}-${g.id}"><div class="t">${logo(o)}<span class="nm">${home ? 'vs' : 'at'} ${esc(o.short)}</span></div><div class="w">${g.state === 'post' ? `${me.win ? 'W' : o.win ? 'L' : 'T'} ${esc(me.score)}-${esc(o.score)}` : g.state === 'in' ? when(g) : g.tbd ? 'TBD' : time(g.date)}<div class="mut">${esc(dayName(g.date))}</div></div></a>`; }).join('')}</div>` : '';
+    const mineNews = news.filter(a => a.teams.includes(id)).slice(0, 8), il = inj?.[id] || [];
+    return `<button class="back" data-back>‹ Back</button><div class="top"><div class="half" style="--c:${col(t.color)};border-radius:0">${logo(t)}<div><h1 style="margin:0">${esc(t.name)}</h1><p>${esc([t.rec, t.stand].filter(Boolean).join(' · '))}</p></div></div></div>
+      <div class="chips" style="margin-top:12px"><button data-toggle='${esc(JSON.stringify(T(lg, id, t.name, t.ab, t.color, t.logo)))}' aria-pressed="${on}">${on ? 'Following' : 'Follow'}</button>${LEAGUES[lg].nostand ? '' : `<button data-gostand="${lg}">${LEAGUES[lg].n} standings</button>`}</div>
+      ${li('Next games', next)}${li('Results', done)}
+      ${inj ? `<h2>Injuries</h2>${il.map(i => `<div class="inj"><b>${esc(i.name)} <span class="mut sm">${esc(i.pos)}</span></b><span class="s ${/out|reserve|doubt/i.test(i.status) ? 'out' : 'q'}">${esc(i.status)}</span> <span class="sm mut">${esc(i.what)}</span></div>`).join('') || '<p class="mut">None reported</p>'}` : ''}
+      ${mineNews.length ? `<h2>News</h2><div class="news">${mineNews.map(art).join('')}</div>` : ''}`;
+  },
+  async following() {
+    const nm = f => f.k === 'team' ? f.name : f.k === 'league' ? LEAGUES[f.lg].n : f.name;
+    const sw = (k, n) => `<label class="sw">${n}<input type="checkbox" id="al-${k}" data-alert="${k}"${alerts[k] ? ' checked' : ''}></label>`;
+    return `<h1>Following</h1><label class="sm mut" for="find">Add a team, league or reporter</label><input type="search" id="find" placeholder="Try Dodgers or Premier League" autocomplete="off"><div id="found"></div>
+      ${fol.map((f, i) => `<div class="fol">${f.k === 'team' ? logo(f) : ''}${f.k === 'team' ? `<a href="#team-${f.lg}-${f.id}">${esc(nm(f))} <span class="mut sm">${LEAGUES[f.lg].n}</span></a>` : `<span class="nm">${esc(nm(f))} <span class="mut sm">${f.k === 'league' ? 'League' : 'Reporter'}</span></span>`}
+        <button data-up="${i}" aria-label="Move ${esc(nm(f))} up"${i ? '' : ' disabled'}>↑</button><button data-del="${i}" aria-label="Unfollow ${esc(nm(f))}">×</button></div>`).join('')}
+      <h2>Alerts</h2><p class="mut">These pop up while Sideline is open.</p>${sw('start', 'Game start')}${sw('period', 'End of quarter or period')}${sw('close', 'Close game')}${sw('final', 'Final score')}${sw('news', 'Team news')}
+      <div class="chips" style="margin-top:20px"><button data-reset>Restore my original list</button></div>`;
+  },
+};
+
+/* ---------- drawing and refresh ---------- */
+let seq = 0, last = '', lastRoute = '';
+const route = () => { const m = location.hash.slice(1).match(/^(game|team)-([a-z0-9]+)-(\d+)$/); return m ? [m[1], m[2], m[3]] : [pages[location.hash.slice(1)] && !/^(game|team)$/.test(location.hash.slice(1)) ? location.hash.slice(1) : 'home']; };
+async function draw(quiet) {
+  const n = ++seq, r = route(), key = r.join('-');
+  if (!quiet && key !== lastRoute) { view.innerHTML = '<p class="wait">Loading</p>'; last = ''; scrollTo(0, 0); }
+  lastRoute = key;
+  document.querySelectorAll('#tabs a').forEach(a => a.hash === '#' + r[0] ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  let html;
+  try { if (r[1] && !LEAGUES[r[1]]) throw new Error('Unknown league'); html = await pages[r[0]](...r.slice(1)); }
+  catch (e) { if (n !== seq || (quiet && last)) return; 
+    html = `<h1>Couldn't load this</h1><div class="err"><p>${esc(mode.saved ? e.message : navigator.onLine === false ? 'Your phone looks offline.' : e.message)}</p></div><button class="btn" data-retry>Try again</button> <button class="back" style="margin-left:14px" data-back>‹ Back</button>`; }
+  if (n !== seq) return;
+  const s = $('#saved'); if (mode.saved && s.hidden) { s.hidden = false; s.textContent = `Preview with scores saved ${new Date(mode.saved.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}. Not live.`; }
+  if (html === last) return;
+  const open = [...view.querySelectorAll('details[open]')].map(d => d.id), sc = [...view.querySelectorAll('.chips,.scroll')].map(c => c.scrollLeft);
+  view.innerHTML = last = html;
+  open.forEach(i => document.getElementById(i)?.setAttribute('open', ''));
+  view.querySelectorAll('.chips,.scroll').forEach((c, i) => { if (sc[i]) c.scrollLeft = sc[i]; });
+}
+addEventListener('hashchange', () => { ui.box = 0; draw(); });
+view.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
+  if ('back' in d) return history.length > 1 ? history.back() : void (location.hash = 'home');
+  if ('retry' in d) return draw();
+  if (d.scores) ui.scores = d.scores; if (d.day) ui.day += +d.day; if (d.stand) ui.stand = d.stand;
+  if (d.sview) ui.standView[ui.stand] = d.sview; if (d.news) ui.news = d.news; if (d.box) ui.box = +d.box;
+  if (d.gostand) { ui.stand = d.gostand; keep(); location.hash = 'standings'; return; }
+  if (d.del) fol.splice(+d.del, 1);
+  if (d.up) fol.splice(+d.up - 1, 0, fol.splice(+d.up, 1)[0]);
+  if ('reset' in d) fol = [...DEFAULT];
+  if (d.toggle) { const f = JSON.parse(d.toggle), i = fol.findIndex(x => x.k === f.k && x.lg === f.lg && x.id === f.id && x.name === (f.k === 'person' ? f.name : x.name)); i < 0 ? fol.unshift(f) : fol.splice(i, 1); }
+  store.set('following', fol); keep(); draw(true);
+});
+view.addEventListener('change', e => { const t = e.target;
+  if (t.id === 'conf') { ui.conf[ui.stand] = t.value; keep(); draw(true); }
+  if (t.dataset.alert) { alerts[t.dataset.alert] = t.checked; store.set('alerts', alerts); last = ''; } });
+let ft;
+view.addEventListener('input', e => { if (e.target.id !== 'find') return; clearTimeout(ft);
+  ft = setTimeout(async () => { const q = e.target.value.trim().toLowerCase(), out = $('#found'); if (q.length < 2) return void (out.innerHTML = '');
+    const ls = Object.entries(LEAGUES).filter(([, l]) => l.n.toLowerCase().includes(q)).map(([k, l]) => [L(k), l.n, 'League']);
+    const ts = (await many(Object.keys(LEAGUES).filter(k => k !== 'intl').map(k => api('teams', k))).catch(() => [])).flat().filter(t => t.name.toLowerCase().includes(q)).slice(0, 12).map(t => [T(t.lg, t.id, t.name, t.ab, t.color, t.logo), t.name, LEAGUES[t.lg].n]);
+    const pp = [[P(e.target.value.trim()), e.target.value.trim(), 'Follow as a reporter']];
+    if (e.target.value.trim().toLowerCase() !== q) return;
+    const has = f => fol.some(x => x.k === f.k && x.lg === f.lg && x.id === f.id && (f.k !== 'person' || x.name === f.name));
+    out.innerHTML = [...ls, ...ts, ...pp].map(([f, n, s]) => `<div class="fol"><span class="nm">${esc(n)} <span class="mut sm">${esc(s)}</span></span><div class="chips" style="margin:0;padding:4px 0"><button style="width:auto;color:inherit;font-size:16px" data-toggle="${esc(JSON.stringify(f))}">${has(f) ? 'Unfollow' : 'Follow'}</button></div></div>`).join('');
+  }, 250); });
+
+/* ---------- alerts while open ---------- */
+const seen = new Map(); let seenNews;
+function toast(title, sub, href) { const a = document.createElement('a'); a.href = href; if (/^https/.test(href)) { a.target = '_blank'; a.rel = 'noopener'; } a.textContent = title; const s = document.createElement('small'); s.textContent = sub; a.append(s); $('#toasts').append(a); setTimeout(() => a.remove(), 9000); a.onclick = () => a.remove(); }
+export function check(o, g) { // what changed between two looks at one game
+  const s = LEAGUES[g.lg].s, P = { bk: g.lg === 'ncaam' ? 2 : 4, fb: 4, hk: 3 }[s], gap = Math.abs(g.home.score - g.away.score);
+  const close = x => P && x.state === 'in' && x.period >= P && x.clock != null && x.clock <= 300 && Math.abs(x.home.score - x.away.score) <= { bk: 5, fb: 8, hk: 1 }[s];
+  if (o.state !== 'post' && g.state === 'post') return ['final', 'Final'];
+  if (o.state === 'pre' && g.state === 'in') return ['start', 'Game started'];
+  if (g.state === 'in' && !close(o) && close(g)) return ['close', gap ? `Close game, ${gap}-point margin`.replace('point', s === 'hk' ? 'goal' : 'point') : 'Close game, tied'];
+  if (g.state === 'in' && g.period > o.period && o.period) return ['period', 'End of ' + (s === 'bb' ? 'inning ' : s === 'hk' || P === 2 ? 'period ' : 'quarter ') + o.period];
+}
+async function watch() {
+  if (mode.saved || document.hidden) return;
+  const lgs = [...new Set(myTeams().map(t => t.lg))];
+  const gs = uniq((await many(lgs.map(l => api('board', l, ymd(now())))).catch(() => [])).flat().filter(isMine));
+  for (const g of gs) { const k = g.lg + g.id, o = seen.get(k), c = o && check(o, g); seen.set(k, g);
+    if (c && alerts[c[0]]) toast(`${g.away.short} ${g.away.score}, ${g.home.short} ${g.home.score}`, c[1], `#game-${g.lg}-${g.id}`); }
+  const ns = (await many(lgs.map(l => api('news', l))).catch(() => [])).flat().filter(aboutMine);
+  if (seenNews && alerts.news) ns.filter(a => !seenNews.has(a.id)).slice(0, 2).forEach(a => toast(a.head, 'Team news', a.url || '#news'));
+  if (ns.length) seenNews = new Set([...(seenNews || []), ...ns.map(a => a.id)]);
+}
+const tick = () => { if (!document.hidden && !mode.saved && route()[0] !== 'following') draw(true); };
+setInterval(tick, 20e3); setInterval(watch, 30e3);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); watch(); } });
+draw().then(watch);
+if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window) navigator.serviceWorker.register('sw.js').catch(() => {});

@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sideline</title>
+<meta name="claude:search" content="Sideline is a personal sports scores app. Follow teams and leagues, see their games, open any game for injuries, odds, stats and plays, and reach standings and news in one tap. Dark phone layout with team-colour score cards. Similar to a sports scoreboard app.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#15171a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Sideline">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="saved" hidden></div>
+<main id="view" tabindex="-1"><p class="wait">Loading scores</p></main>
+<nav id="tabs" aria-label="Main">
+<a href="#home"><svg viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z"/></svg>Home</a>
+<a href="#scores"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM12 5v14M6.500 9.500h2v5M15 9.500h3v5h-3z"/></svg>Scores</a>
+<a href="#standings"><svg viewBox="0 0 24 24"><path d="M4 20v-7h5v7M9.500 20V5h5v15M15 20v-10h5v10M3 20h18"/></svg>Standings</a>
+<a href="#news"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM7 9h10M7 12.500h5M7 15.500h5M15 12.500h2v3h-2z"/></svg>News</a>
+<a href="#following"><svg viewBox="0 0 24 24"><path d="m12 4 2.500 5.200 5.700.8-4.100 4 1 5.700L12 17l-5.100 2.700 1-5.700-4.100-4 5.700-.8z"/></svg>Following</a>
+</nav>
+<div id="toasts" role="status"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
