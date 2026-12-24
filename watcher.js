@@ -4,12 +4,12 @@ import { DurableObject } from 'cloudflare:workers';
 import { raw, LEAGUES, NEWS_ONLY } from './api.js';
 import { changes, title, newsworthy } from './alerts.js';
 import { newKeys, send } from './push.js';
-import { judge, worthReading } from './editor.js';
+import { judge, worthReading, sameStory } from './editor.js';
 import { BACKUPS, pair, flip } from './backup.js';
 
 const PUSH_HOSTS = /^(web\.push\.apple\.com|fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[a-z0-9-]+\.notify\.windows\.com)$/;
-const KINDS = ['start', 'period', 'close', 'final', 'news', 'breaking', 'offbeat'], MAX_PHONES = 20, NEWS_EVERY = 5 * 60e3;
-const ALL_NEWS = ['nba', 'nfl', 'nhl', 'ncaaf', 'ncaam', 'mlb', 'wnba', 'intl', ...Object.keys(NEWS_ONLY)];
+const KINDS = ['start', 'period', 'close', 'final', 'news', 'breaking', 'offbeat'], MAX_PHONES = 20, NEWS_EVERY = 60e3, SLOW_NEWS = 5 * 60e3; // the big leagues every minute, the rest every five
+const FAST_NEWS = ['nba', 'nfl', 'nhl', 'mlb'], ALL_NEWS = ['nba', 'nfl', 'nhl', 'ncaaf', 'ncaam', 'mlb', 'wnba', 'intl', ...Object.keys(NEWS_ONLY)];
 const name = l => (LEAGUES[l] || NEWS_ONLY[l]).n;
 // The sports day runs on Eastern time and lasts past midnight, so roll over at 5 AM
 const sportsDay = () => new Date(Date.now() - 5 * 36e5).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }).replace(/-/g, '');
@@ -71,7 +71,8 @@ export class Watcher extends DurableObject {
     // A backup numbers games its own way; use the number we already have for the same game
     const was = await this.kv.get('games') || {}, sameId = g => { const l = Object.entries(was).filter(([k, r]) => k.startsWith(g.lg + '-') && r.who).map(([k, r]) => ({ k, date: r.at, away: { id: r.who[0] }, home: { id: r.who[1] } })), m = pair(l, { date: g.date, away: g.away.id, home: g.home.id }); return m ? { ...flip(g, { away: m.away.id, home: m.home.id }), id: m.k.slice(g.lg.length + 1) } : g; };
     const phones = await this.phones(), wanted = new Set(phones.flatMap(([, p]) => p.teams)), lgs = [...new Set([...wanted].map(t => t.split(':')[0]))]; let down = false;
-    const fetchAll = async kind => (await Promise.all((kind === 'board' ? lgs : [...new Set([...lgs, ...ALL_NEWS])]).map(l => (kind === 'board' ? raw.board(l, sportsDay()) : raw.news(l)).catch(async e => { last.errors.push(`${kind} ${l}: ${e.message}`); if (kind === 'board') { down = true; return (await BACKUPS[l]?.board(sportsDay()).catch(() => []) ?? []).map(sameId); } return []; })))).flat();
+    const slowAt = await this.kv.get('slowAt') || 0, slow = Date.now() - slowAt >= SLOW_NEWS - 5000;
+    const fetchAll = async kind => (await Promise.all((kind === 'board' ? lgs : slow ? [...new Set([...lgs, ...ALL_NEWS])] : FAST_NEWS).map(l => (kind === 'board' ? raw.board(l, sportsDay()) : raw.news(l)).catch(async e => { last.errors.push(`${kind} ${l}: ${e.message}`); if (kind === 'board') { down = true; return (await BACKUPS[l]?.board(sportsDay()).catch(() => []) ?? []).map(sameId); } return []; })))).flat();
     const queue = [], tell = (teams, kind, msg) => { for (const [id, p] of phones) if (p.alerts[kind] !== false && (!teams || teams.some(t => p.teams.includes(t))) && !queue.some(q => q[0] === id && q[2].tag === msg.tag)) queue.push([id, p, msg]); }; // null teams means everyone
 
     const now = {}, games = await fetchAll('board'); let live = 0, soonest = Infinity;
@@ -84,7 +85,7 @@ export class Watcher extends DurableObject {
     for (const k in was) if (!now[k] && Date.now() - new Date(was[k].at) < 2 * 864e5) now[k] = was[k];
 
     const newsAt = await this.kv.get('newsAt') || 0, checkNews = Date.now() - newsAt >= NEWS_EVERY - 5000, save = { games: now };
-    if (checkNews) { save.newsAt = Date.now(); await this.readNews(await fetchAll('news'), phones, wanted, tell, save, last); }
+    if (checkNews) { save.newsAt = Date.now(); if (slow) save.slowAt = Date.now(); await this.readNews(await fetchAll('news'), phones, wanted, tell, save, last); }
     // Save first, so a crash can skip an alert but never repeat it
     await this.kv.put(save);
     const res = await Promise.all(queue.slice(0, 25).map(([id, p, m]) => this.push(id, p, m)));
@@ -95,17 +96,20 @@ export class Watcher extends DurableObject {
   async readNews(all, phones, wanted, tell, save, last) {
     const list = [...new Map(all.map(a => [a.id, a])).values()]; if (!list.length) return; // the feed failed; keep the old starting point
     const seen = await this.kv.get('read'), first = !seen, age = a => Date.now() - new Date(a.at);
-    const fresh = list.filter(a => first ? age(a) < 24 * 36e5 : !seen.includes(a.id) && age(a) < 2 * 36e5);
+    const fresh = list.filter(a => first ? age(a) < 24 * 36e5 : !seen.includes(a.id) && age(a) < 6 * 36e5);
     save.read = [...new Set([...list.map(a => a.id), ...(seen || [])])].slice(0, 2000);
-    if (!first) for (const a of fresh.filter(newsworthy).filter(a => a.teams.some(t => wanted.has(a.lg + ':' + t))))
-      tell(a.teams.map(t => a.lg + ':' + t), 'news', { title: name(a.lg) + ' news', body: a.head, url: './#team-' + a.lg + '-' + a.teams.find(t => wanted.has(a.lg + ':' + t)), tag: 'news-' + a.id });
-
-    if (!phones.some(([, p]) => p.alerts.breaking !== false || p.alerts.offbeat !== false)) return;
-    const read = fresh.filter(worthReading).sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, first ? 60 : 20); if (!read.length) return;
+    const teamNews = () => { if (!first) for (const a of fresh.filter(newsworthy).filter(a => a.teams.some(t => wanted.has(a.lg + ':' + t))))
+      tell(a.teams.map(t => a.lg + ':' + t), 'news', { title: name(a.lg) + ' news', body: a.head, url: './#team-' + a.lg + '-' + a.teams.find(t => wanted.has(a.lg + ':' + t)), tag: 'news-' + a.id }); };
+    if (!phones.some(([, p]) => p.alerts.breaking !== false || p.alerts.offbeat !== false)) return teamNews();
+    const read = fresh.filter(worthReading).sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, first ? 60 : 40); if (!read.length) return teamNews();
     const day = sportsDay(), old = await this.kv.get('count'), count = old?.day === day ? old : { day, breaking: 0, offbeat: 0, reads: 0 };
-    count.reads++; const { kinds, error } = await judge(this.env.AI, read); if (error) last.errors.push(error);
-    read.forEach((a, i) => { const k = kinds[i]; if (first || !k) return; count[k]++;
-      tell(null, k, { title: k === 'breaking' ? 'Breaking: ' + name(a.lg) : 'Kinda, sorta sports', body: a.head, url: './#news', tag: 'news-' + a.id }); });
+    count.reads++; const { kinds, topics, error } = await judge(this.env.AI, read); if (error) last.errors.push(error);
+    const told = (await this.kv.get('told') || []).filter(t => Date.now() - t.at < 36 * 36e5);
+    for (let i = read.length - 1; i >= 0; i--) { const a = read[i], k = kinds[i], story = { head: a.head, topic: topics[i], at: Date.now() }; if (first || !k) continue; // oldest first, so a follow-up is the one skipped
+      if (k === 'breaking' && story.topic && told.some(t => sameStory(t, story))) { kinds[i] = 'repeat'; continue; }
+      if (k === 'breaking') told.push(story); count[k]++;
+      tell(null, k, { title: k === 'breaking' ? 'Breaking: ' + name(a.lg) : 'Kinda, sorta sports', body: a.head, url: './#news', tag: 'news-' + a.id }); }
+    save.told = told; teamNews(); // after breaking, so big news about your team arrives as breaking
     save.count = count; save.picks = [...read.map((a, i) => ({ kind: kinds[i] || 'neither', lg: a.lg, head: a.head })), ...(await this.kv.get('picks') || [])].slice(0, 60);
   }
 }
