@@ -52,6 +52,10 @@ function side(c) {
     line: (c.linescores || []).map(val),
   };
 }
+// What a team has clinched, in plain words. The feed's letters mean different things in each league, so its wording is used instead.
+export const clinched = d => !d ? '' : /eliminat/i.test(d) ? 'Eliminated' : 'Clinched ' + (
+  /presidents/i.test(d) ? "Presidents' Trophy" : /commissioner/i.test(d) ? 'playoffs, won Cup' : /best (overall |league |regular)/i.test(d) ? 'best record' : /home.?field|no\. ?1|top seed/i.test(d) ? 'No. 1 seed' : /\bbye\b/i.test(d) ? 'first-round bye'
+  : /won play-in/i.test(d) ? 'playoffs' : /play-in/i.test(d) ? 'play-in spot' : /conference/i.test(d) ? 'conference' : /division/i.test(d) ? 'division' : /wild.?card/i.test(d) ? 'wild card' : /playoff|postseason/i.test(d) ? 'playoffs' : d.replace(/^clinched /i, '').replace(/ \(.*/, ''));
 const placeOf = v => [v?.fullName, v?.address?.city].filter(Boolean).join(', ');
 // The feed leaves out many teams' own channels. These fill the gap, from the league's and the stations' 2026-27 listings.
 const LOCAL = {
@@ -205,7 +209,7 @@ export const raw = {
       if (n.standings?.entries?.length) groups.push({ name: n.name || up, rows: n.standings.entries.map(e => {
         const st = {}; for (const s of e.stats || []) st[s.type || s.name] = s.displayValue ?? s.summary ?? '';
         return { id: String(e.team.id), ab: e.team.abbreviation || '', name: e.team.shortDisplayName || e.team.displayName, color: e.team.color || '',
-          logo: e.team.logos?.[0]?.href || '', st };
+          logo: e.team.logos?.[0]?.href || '', mark: clinched(e.stats?.find(s => s.name === 'clincher')?.description), st };
       }) });
       for (const c of n.children || []) walk(c, n.name);
     })(d, '');

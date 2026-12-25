@@ -160,7 +160,7 @@ const pages = {
     const sort = rows => v === 'top25' ? rows : L.college ? [...rows].sort((a, b) => num(a, 'playoffseed') - num(b, 'playoffseed')) : [...rows].sort((a, b) => L.s === 'hk' || L.s === 'sc' ? num(b, 'points') - num(a, 'points') || num(b, 'wins') - num(a, 'wins')
       : (num(a, 'playoffseed') && v === 'conf' ? num(a, 'playoffseed') - num(b, 'playoffseed') : num(b, 'winpercent') - num(a, 'winpercent')));
     return head + pickC + groups.map(g => `<h2>${esc(g.name)}</h2><div class="scroll"><table class="stand"><thead><tr><th>Team</th>${C.map(c => `<th>${c[1]}</th>`).join('')}</tr></thead><tbody>
-      ${sort(g.rows).map((r, i) => `<tr class="${mine(lg, r.id) ? 'me' : ''}"><td><a class="tm" href="#team-${lg}-${r.id}"><i>${r.rank || i + 1}</i>${logo(r)}<span class="nm">${esc(r.name)}</span></a></td>${C.map(c => `<td>${esc(r.st[c[0]] ?? '-')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`).join('');
+      ${sort(g.rows).map((r, i) => `<tr class="${mine(lg, r.id) ? 'me' : ''}"><td><a class="tm" href="#team-${lg}-${r.id}"><i>${r.rank || i + 1}</i>${logo(r)}<span class="nm">${esc(r.name)}${r.mark ? `<small class="mark${r.mark === 'Eliminated' ? ' out' : ''}">${esc(r.mark)}</small>` : ''}</span></a></td>${C.map(c => `<td>${esc(r.st[c[0]] ?? '-')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`).join('');
   },
   async news() {
     const n = ui.news, folk = fol.filter(f => f.k === 'person').map(f => f.name);
